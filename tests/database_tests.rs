@@ -1,5 +1,5 @@
 use orgasmus_tracker::database::{Database, DbError};
-use orgasmus_tracker::models::NewEntry;
+use orgasmus_tracker::models::{KeywordStatItem, NewEntry};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use tempfile::NamedTempFile;
@@ -627,7 +627,10 @@ async fn test_statistics_streaks() {
     .await
     .unwrap();
 
-    let stats2 = db.get_statistics_at(user_active_yesterday, now).await.unwrap();
+    let stats2 = db
+        .get_statistics_at(user_active_yesterday, now)
+        .await
+        .unwrap();
     assert_eq!(stats2.current_streak_days, 2);
     assert_eq!(stats2.longest_streak_days, 2);
     assert_eq!(stats2.days_since_last, Some(1)); // Yesterday
@@ -1621,7 +1624,10 @@ async fn test_non_destructive_migration_preserves_existing_records_and_creates_i
     assert_eq!(all[2].location.as_deref(), Some("Hotel"));
 
     // Suggestions work immediately on preserved records
-    assert_eq!(db.get_top_locations(42, 4).await.unwrap(), vec!["Zuhause", "Hotel"]);
+    assert_eq!(
+        db.get_top_locations(42, 4).await.unwrap(),
+        vec!["Zuhause", "Hotel"]
+    );
     assert_eq!(db.get_top_partners(42, 4).await.unwrap(), vec!["Anna"]);
 
     // Verify new indices were created non-destructively
@@ -1819,4 +1825,887 @@ async fn test_init_db_idempotent_on_fresh_database() {
     let columns = entries_column_names(db.pool()).await;
     assert_eq!(columns.iter().filter(|c| *c == "keywords").count(), 1);
     assert_eq!(columns.iter().filter(|c| *c == "location").count(), 1);
+}
+
+// =============================================================================
+// Normalised keyword storage (entry_keywords)
+// =============================================================================
+
+fn kws(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// `(keyword, position)` rows of one entry, ordered by position.
+async fn keyword_rows(pool: &SqlitePool, entry_id: i64) -> Vec<(String, i64)> {
+    sqlx::query_as::<_, (String, i64)>(
+        "SELECT keyword, position FROM entry_keywords WHERE entry_id = ? ORDER BY position;",
+    )
+    .bind(entry_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn count_rows(pool: &SqlitePool, table: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {};", table))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn rows(items: &[(&str, i64)]) -> Vec<(String, i64)> {
+    items.iter().map(|(k, p)| (k.to_string(), *p)).collect()
+}
+
+#[tokio::test]
+async fn test_add_entry_writes_keyword_rows_with_positions() {
+    let db = create_memory_db().await;
+
+    // Selection order is kept (not alphabetical)
+    let keywords = kws(&["Romantisch", "Entspannt", "Spontan"]);
+    let id = db
+        .add_entry(NewEntry {
+            user_id: 910,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 20:00",
+            quality: Some(9),
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        keyword_rows(db.pool(), id).await,
+        rows(&[("Romantisch", 0), ("Entspannt", 1), ("Spontan", 2)])
+    );
+    // The joined column is still written (dual-write)
+    let entry = db.get_entry_by_id(id, 910).await.unwrap().unwrap();
+    assert_eq!(
+        entry.keywords.as_deref(),
+        Some("Romantisch, Entspannt, Spontan")
+    );
+
+    // Rows are trimmed, blank items dropped and duplicates stored once
+    let messy = kws(&[" Intensiv ", "", "  ", "Morgens", "Intensiv"]);
+    let messy_id = db
+        .add_entry(NewEntry {
+            user_id: 910,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 21:00",
+            keywords: &messy,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        keyword_rows(db.pool(), messy_id).await,
+        rows(&[("Intensiv", 0), ("Morgens", 1)])
+    );
+}
+
+#[tokio::test]
+async fn test_add_entry_without_keywords_writes_no_keyword_rows() {
+    let db = create_memory_db().await;
+
+    let simple_id = db
+        .add_entry(NewEntry {
+            user_id: 911,
+            entry_type: "simple",
+            timestamp: "2026-10-19 20:00",
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let empty: Vec<String> = Vec::new();
+    let empty_id = db
+        .add_entry(NewEntry {
+            user_id: 911,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 21:00",
+            keywords: &empty,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let blank = kws(&["   ", ""]);
+    let blank_id = db
+        .add_entry(NewEntry {
+            user_id: 911,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 22:00",
+            keywords: &blank,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    for id in [simple_id, empty_id, blank_id] {
+        assert!(keyword_rows(db.pool(), id).await.is_empty());
+        let entry = db.get_entry_by_id(id, 911).await.unwrap().unwrap();
+        assert_eq!(entry.keywords, None);
+    }
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 0);
+}
+
+/// Create a database file with the exact v1.2.0 schema (no `entry_keywords` table).
+async fn create_v1_2_0_database(db_path: &str) {
+    let pool = SqlitePoolOptions::new()
+        .connect(&format!("sqlite://{}", db_path))
+        .await
+        .unwrap();
+
+    for statement in [
+        r#"
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            company TEXT NULL,
+            partner_name TEXT NULL,
+            location TEXT NULL,
+            quality INTEGER NULL,
+            keywords TEXT NULL,
+            description TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        "#,
+        "CREATE INDEX idx_entries_user_ts ON entries (user_id, timestamp DESC, id DESC);",
+        "CREATE INDEX idx_entries_user_location ON entries (user_id, location);",
+        "CREATE INDEX idx_entries_user_partner ON entries (user_id, partner_name);",
+        r#"
+        INSERT INTO entries (id, user_id, type, timestamp, company, quality, keywords, description, created_at)
+        VALUES
+            (1, 1, 'detailed', '2026-10-01 10:00', 'Alleine', 9, 'Entspannt, Romantisch', 'Alt 1', '2026-10-01T10:00:00Z'),
+            (2, 1, 'detailed', '2026-10-02 10:00', 'Alleine', 7, NULL, 'Ohne', '2026-10-02T10:00:00Z'),
+            (3, 1, 'simple', '2026-10-03 10:00', NULL, NULL, NULL, NULL, '2026-10-03T10:00:00Z'),
+            (4, 1, 'detailed', '2026-10-04 10:00', 'Alleine', 8, '', NULL, '2026-10-04T10:00:00Z'),
+            (5, 1, 'detailed', '2026-10-05 10:00', 'Alleine', 6, '   ', NULL, '2026-10-05T10:00:00Z'),
+            (6, 2, 'detailed', '2026-10-06 10:00', 'Alleine', 10, ' Spontan ,  , Intensiv', NULL, '2026-10-06T10:00:00Z'),
+            (7, 2, 'detailed', '2026-10-07 10:00', 'Alleine', 5, 'Altes Stichwort, Entspannt, Altes Stichwort', NULL, '2026-10-07T10:00:00Z');
+        "#,
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn test_v1_2_0_database_migration_backfills_keyword_rows_idempotently() {
+    use sqlx::Row;
+
+    let temp_file = NamedTempFile::new().unwrap();
+    let db_path = temp_file.path().to_str().unwrap().to_string();
+    create_v1_2_0_database(&db_path).await;
+
+    let expected = vec![
+        (1, rows(&[("Entspannt", 0), ("Romantisch", 1)])),
+        (2, vec![]),
+        (3, vec![]),
+        (4, vec![]),
+        (5, vec![]),
+        // Split on ", ", trimmed, blank items dropped
+        (6, rows(&[("Spontan", 0), ("Intensiv", 1)])),
+        // Duplicates are stored once
+        (7, rows(&[("Altes Stichwort", 0), ("Entspannt", 1)])),
+    ];
+
+    // First start on the v1.2.0 file creates and fills the table
+    let db = Database::connect(&db_path).await.unwrap();
+    for (id, expected_rows) in &expected {
+        assert_eq!(
+            &keyword_rows(db.pool(), *id).await,
+            expected_rows,
+            "entry {}",
+            id
+        );
+    }
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 6);
+
+    let objects: Vec<String> = sqlx::query(
+        "SELECT name FROM sqlite_master WHERE name IN ('entry_keywords', 'idx_entry_keywords_keyword');",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| r.get("name"))
+    .collect();
+    assert_eq!(objects.len(), 2);
+
+    // The legacy column is left untouched
+    let legacy = db.get_entry_by_id(6, 2).await.unwrap().unwrap();
+    assert_eq!(legacy.keywords.as_deref(), Some(" Spontan ,  , Intensiv"));
+    db.pool().close().await;
+
+    // Second start on the same file creates no duplicates
+    let db = Database::connect(&db_path).await.unwrap();
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 6);
+    for (id, expected_rows) in &expected {
+        assert_eq!(
+            &keyword_rows(db.pool(), *id).await,
+            expected_rows,
+            "entry {}",
+            id
+        );
+    }
+    // ... and neither does a third init on the open pool
+    db.init_db().await.unwrap();
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 6);
+
+    // An entry written by v1.2.0 after a rollback (keywords column only) is
+    // picked up on the next start, without touching existing rows
+    sqlx::query(
+        r#"
+        INSERT INTO entries (id, user_id, type, timestamp, company, quality, keywords, created_at)
+        VALUES (8, 1, 'detailed', '2026-10-08 10:00', 'Alleine', 9, 'Morgens', '2026-10-08T10:00:00Z');
+        "#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.pool().close().await;
+
+    let db = Database::connect(&db_path).await.unwrap();
+    assert_eq!(keyword_rows(db.pool(), 8).await, rows(&[("Morgens", 0)]));
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 7);
+    assert_eq!(
+        keyword_rows(db.pool(), 1).await,
+        rows(&[("Entspannt", 0), ("Romantisch", 1)])
+    );
+}
+
+#[tokio::test]
+async fn test_backfill_on_in_memory_legacy_table_without_keyword_table() {
+    // Older schema (pre-keywords): the column is added and nothing is backfilled
+    let pool = memory_pool().await;
+    sqlx::query(
+        r#"
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            company TEXT NULL,
+            partner_name TEXT NULL,
+            quality INTEGER NULL,
+            description TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO entries (user_id, type, timestamp, created_at) VALUES (1, 'simple', '2026-10-01 10:00', 'x');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let db = Database::from_pool(pool);
+    db.init_db().await.unwrap();
+    db.init_db().await.unwrap();
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 0);
+}
+
+/// Insert a detailed entry with keywords and return its ID.
+async fn add_keyword_entry(db: &Database, user_id: i64, keywords: &[&str]) -> i64 {
+    let keywords = kws(keywords);
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-19 20:00",
+        keywords: &keywords,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+/// In-memory database with foreign keys turned off, so only explicit deletes
+/// can remove keyword rows (the cascade cannot hide a missing delete).
+async fn create_memory_db_without_foreign_keys() -> Database {
+    let db = create_memory_db().await;
+    sqlx::query("PRAGMA foreign_keys = OFF;")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys;")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(enabled, 0);
+    db
+}
+
+#[tokio::test]
+async fn test_delete_entry_removes_its_keyword_rows() {
+    let db = create_memory_db_without_foreign_keys().await;
+    let a1 = add_keyword_entry(&db, 920, &["Entspannt", "Spontan"]).await;
+    let a2 = add_keyword_entry(&db, 920, &["Entspannt"]).await;
+
+    // Wrong user: nothing is deleted, keyword rows stay
+    assert!(!db.delete_entry(a1, 999).await.unwrap());
+    assert_eq!(keyword_rows(db.pool(), a1).await.len(), 2);
+
+    assert!(db.delete_entry(a1, 920).await.unwrap());
+    assert!(keyword_rows(db.pool(), a1).await.is_empty());
+    assert_eq!(keyword_rows(db.pool(), a2).await, rows(&[("Entspannt", 0)]));
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 1);
+}
+
+#[tokio::test]
+async fn test_delete_entries_removes_their_keyword_rows() {
+    let db = create_memory_db_without_foreign_keys().await;
+    let a1 = add_keyword_entry(&db, 930, &["Entspannt"]).await;
+    let a2 = add_keyword_entry(&db, 930, &["Intensiv", "Spontan"]).await;
+    let a3 = add_keyword_entry(&db, 930, &["Morgens"]).await;
+    let b1 = add_keyword_entry(&db, 931, &["Entspannt", "Romantisch"]).await;
+
+    // User 930 tries to delete b1 as well: only its own entries are affected
+    let deleted = db.delete_entries(&[a2, a3, b1], 930).await.unwrap();
+    assert_eq!(deleted, 2);
+
+    assert!(keyword_rows(db.pool(), a2).await.is_empty());
+    assert!(keyword_rows(db.pool(), a3).await.is_empty());
+    assert_eq!(keyword_rows(db.pool(), a1).await, rows(&[("Entspannt", 0)]));
+    assert_eq!(
+        keyword_rows(db.pool(), b1).await,
+        rows(&[("Entspannt", 0), ("Romantisch", 1)])
+    );
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 3);
+    assert!(db.get_entry_by_id(b1, 931).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn test_connect_enables_foreign_keys_on_every_pooled_connection() {
+    let (db, _tmp) = create_test_db().await;
+
+    // Hold several connections at once so the pool has to open new ones
+    let mut connections = Vec::new();
+    for _ in 0..3 {
+        connections.push(db.pool().acquire().await.unwrap());
+    }
+    for conn in connections.iter_mut() {
+        let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys;")
+            .fetch_one(&mut **conn)
+            .await
+            .unwrap();
+        assert_eq!(enabled, 1);
+    }
+    drop(connections);
+
+    // The cascade also cleans up when an entry is removed directly
+    let id = add_keyword_entry(&db, 940, &["Entspannt"]).await;
+    sqlx::query("DELETE FROM entries WHERE id = ?;")
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(keyword_rows(db.pool(), id).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_failed_insert_leaves_no_orphan_keyword_rows() {
+    let db = create_memory_db().await;
+    let keywords = kws(&["Entspannt", "Intensiv"]);
+
+    // Validation errors happen before anything is written
+    let invalid_quality = db
+        .add_entry(NewEntry {
+            user_id: 950,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 20:00",
+            quality: Some(11),
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(invalid_quality, Err(DbError::InvalidQuality(11))));
+
+    let invalid_type = db
+        .add_entry(NewEntry {
+            user_id: 950,
+            entry_type: "kaputt",
+            timestamp: "2026-10-19 20:00",
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(invalid_type, Err(DbError::InvalidType(_))));
+
+    assert_eq!(count_rows(db.pool(), "entries").await, 0);
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 0);
+
+    // A failure while writing the keyword rows rolls back the whole entry
+    sqlx::query(
+        r#"
+        CREATE TRIGGER fail_on_keyword BEFORE INSERT ON entry_keywords
+        WHEN NEW.keyword = 'Kaputt'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated failure');
+        END;
+        "#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let failing = kws(&["Entspannt", "Kaputt"]);
+    let res = db
+        .add_entry(NewEntry {
+            user_id: 950,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 21:00",
+            keywords: &failing,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(res, Err(DbError::Sqlx(_))));
+    assert_eq!(count_rows(db.pool(), "entries").await, 0);
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 0);
+
+    // The database is still usable afterwards
+    let ok_id = db
+        .add_entry(NewEntry {
+            user_id: 950,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 22:00",
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(keyword_rows(db.pool(), ok_id).await.len(), 2);
+    assert_eq!(count_rows(db.pool(), "entries").await, 1);
+}
+
+// =============================================================================
+// Keyword statistics (/statistik)
+// =============================================================================
+
+fn stats_reference_time() -> chrono::DateTime<chrono_tz::Tz> {
+    chrono::TimeZone::with_ymd_and_hms(&chrono_tz::Europe::Berlin, 2026, 10, 20, 12, 0, 0).unwrap()
+}
+
+/// Insert `times` detailed entries with the given quality and keywords.
+async fn add_stat_entries(
+    db: &Database,
+    user_id: i64,
+    times: usize,
+    quality: Option<i64>,
+    keywords: &[&str],
+) {
+    let keywords = kws(keywords);
+    for _ in 0..times {
+        db.add_entry(NewEntry {
+            user_id,
+            entry_type: "detailed",
+            timestamp: "2026-10-10 10:00",
+            quality,
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+}
+
+fn kw_item(
+    name: &str,
+    count: i64,
+    share_percent: i64,
+    avg_quality: Option<f64>,
+    quality_delta: Option<f64>,
+) -> KeywordStatItem {
+    KeywordStatItem {
+        name: name.to_string(),
+        count,
+        share_percent,
+        avg_quality,
+        quality_delta,
+    }
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_ordering_tie_breaking_and_limit() {
+    let db = create_memory_db().await;
+    let user_id = 1200;
+
+    add_stat_entries(&db, user_id, 4, None, &["Epsilon"]).await;
+    add_stat_entries(&db, user_id, 3, Some(5), &["Alpha"]).await;
+    add_stat_entries(&db, user_id, 3, Some(8), &["Beta"]).await;
+    add_stat_entries(&db, user_id, 2, Some(7), &["Gamma"]).await;
+    add_stat_entries(&db, user_id, 2, Some(7), &["Delta"]).await;
+    add_stat_entries(&db, user_id, 1, Some(10), &["Zeta"]).await;
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+
+    // Overall: (3*5 + 3*8 + 2*7 + 2*7 + 10) / 11 = 77 / 11 = 7.0
+    assert_eq!(stats.avg_quality, Some(7.0));
+    assert_eq!(stats.keyword_entry_count, 15);
+    // count DESC, then avg quality DESC, then name ASC; limited to 5 ("Zeta" is 6th)
+    assert_eq!(
+        stats.top_keywords,
+        vec![
+            kw_item("Epsilon", 4, 27, None, None),
+            kw_item("Beta", 3, 20, Some(8.0), Some(1.0)),
+            kw_item("Alpha", 3, 20, Some(5.0), Some(-2.0)),
+            kw_item("Delta", 2, 13, Some(7.0), Some(0.0)),
+            kw_item("Gamma", 2, 13, Some(7.0), Some(0.0)),
+        ]
+    );
+
+    // Same count: a keyword without quality ranks after one with quality,
+    // even if its name sorts first
+    let other_user = 1201;
+    add_stat_entries(&db, other_user, 2, None, &["Aaa"]).await;
+    add_stat_entries(&db, other_user, 2, Some(3), &["Zzz"]).await;
+    let names: Vec<String> = db
+        .get_statistics_at(other_user, stats_reference_time())
+        .await
+        .unwrap()
+        .top_keywords
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(names, vec!["Zzz", "Aaa"]);
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_share_percentages_with_multiple_keywords() {
+    let db = create_memory_db().await;
+    let user_id = 1210;
+
+    add_stat_entries(&db, user_id, 1, None, &["A", "B"]).await;
+    add_stat_entries(&db, user_id, 1, None, &["A"]).await;
+    add_stat_entries(&db, user_id, 1, None, &["C", "B"]).await;
+    // Entries without keywords do not count towards the share
+    add_stat_entries(&db, user_id, 1, Some(5), &[]).await;
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-11 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.total_count, 5);
+    assert_eq!(stats.keyword_entry_count, 3);
+    // Shares refer to entries with keywords and may add up to more than 100 %
+    assert_eq!(
+        stats.top_keywords,
+        vec![
+            kw_item("A", 2, 67, None, None),
+            kw_item("B", 2, 67, None, None),
+            kw_item("C", 1, 33, None, None),
+        ]
+    );
+
+    // Rounding: 1/8 = 12.5 % -> 13 %, 7/8 = 87.5 % -> 88 %
+    let rounding_user = 1211;
+    add_stat_entries(&db, rounding_user, 7, None, &["Häufig"]).await;
+    add_stat_entries(&db, rounding_user, 1, None, &["Selten"]).await;
+    let shares: Vec<(String, i64)> = db
+        .get_statistics_at(rounding_user, stats_reference_time())
+        .await
+        .unwrap()
+        .top_keywords
+        .into_iter()
+        .map(|item| (item.name, item.share_percent))
+        .collect();
+    assert_eq!(
+        shares,
+        vec![("Häufig".to_string(), 88), ("Selten".to_string(), 13)]
+    );
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_avg_quality_ignores_missing_quality() {
+    let db = create_memory_db().await;
+    let user_id = 1220;
+
+    add_stat_entries(&db, user_id, 1, Some(10), &["Gut"]).await;
+    add_stat_entries(&db, user_id, 1, None, &["Gut"]).await;
+    add_stat_entries(&db, user_id, 1, Some(8), &["Gut"]).await;
+    add_stat_entries(&db, user_id, 1, None, &["Leer"]).await;
+    add_stat_entries(&db, user_id, 1, Some(4), &["Mau"]).await;
+    add_stat_entries(&db, user_id, 1, Some(7), &["Mitte"]).await;
+    add_stat_entries(&db, user_id, 1, Some(6), &[]).await;
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+
+    // Overall: (10 + 8 + 4 + 7 + 6) / 5 = 7.0
+    assert_eq!(stats.avg_quality, Some(7.0));
+    assert_eq!(stats.keyword_entry_count, 6);
+    assert_eq!(
+        stats.top_keywords,
+        vec![
+            // (10 + 8) / 2: the entry without quality is ignored
+            kw_item("Gut", 3, 50, Some(9.0), Some(2.0)),
+            kw_item("Mitte", 1, 17, Some(7.0), Some(0.0)),
+            kw_item("Mau", 1, 17, Some(4.0), Some(-3.0)),
+            // No entry with this keyword has a quality
+            kw_item("Leer", 1, 17, None, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_delta_uses_displayed_averages() {
+    let db = create_memory_db().await;
+    let user_id = 1221;
+
+    // Keyword: (9 + 8 + 8) / 3 = 8.33 -> shown as 8.3
+    add_stat_entries(&db, user_id, 1, Some(9), &["K"]).await;
+    add_stat_entries(&db, user_id, 2, Some(8), &["K"]).await;
+    // Overall: (25 + 7*7 + 6) / 11 = 80 / 11 = 7.27 -> shown as 7.3
+    add_stat_entries(&db, user_id, 7, Some(7), &[]).await;
+    add_stat_entries(&db, user_id, 1, Some(6), &[]).await;
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.avg_quality, Some(7.3));
+    // 8.3 - 7.3 = 1.0, matching the shown values (unrounded it would be 1.06 -> 1.1)
+    assert_eq!(
+        stats.top_keywords,
+        vec![kw_item("K", 3, 100, Some(8.3), Some(1.0))]
+    );
+}
+
+#[tokio::test]
+async fn test_best_quality_keyword_respects_minimum_count() {
+    let db = create_memory_db().await;
+    let user_id = 1230;
+
+    // Highest average, but used only twice
+    add_stat_entries(&db, user_id, 2, Some(10), &["Selten"]).await;
+    // (9 + 9 + 8) / 3 = 8.67
+    add_stat_entries(&db, user_id, 2, Some(9), &["Oft"]).await;
+    add_stat_entries(&db, user_id, 1, Some(8), &["Oft"]).await;
+    // (9 + 9 + 8 + 8) / 4 = 8.5
+    add_stat_entries(&db, user_id, 2, Some(9), &["Häufig"]).await;
+    add_stat_entries(&db, user_id, 2, Some(8), &["Häufig"]).await;
+    // Used most often, but never rated
+    add_stat_entries(&db, user_id, 5, None, &["Ohne"]).await;
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    let best = stats.best_quality_keyword.expect("a keyword qualifies");
+    assert_eq!(best.name, "Oft");
+    assert_eq!(best.count, 3);
+    assert_eq!(best.avg_quality, Some(8.7));
+    assert_eq!(best.share_percent, 21); // 3 / 14 entries with keywords
+
+    // The best keyword may lie outside the top list
+    let outside_user = 1232;
+    for name in ["A", "B", "C", "D", "E"] {
+        add_stat_entries(&db, outside_user, 4, Some(5), &[name]).await;
+    }
+    add_stat_entries(&db, outside_user, 3, Some(10), &["Top"]).await;
+    let outside = db
+        .get_statistics_at(outside_user, stats_reference_time())
+        .await
+        .unwrap();
+    assert!(!outside.top_keywords.iter().any(|item| item.name == "Top"));
+    assert_eq!(
+        outside
+            .best_quality_keyword
+            .map(|item| item.name)
+            .as_deref(),
+        Some("Top")
+    );
+
+    // Ties on the average: higher count wins ...
+    let tie_count_user = 1231;
+    add_stat_entries(&db, tie_count_user, 3, Some(8), &["Bravo"]).await;
+    add_stat_entries(&db, tie_count_user, 3, Some(8), &["Charlie"]).await;
+    add_stat_entries(&db, tie_count_user, 4, Some(8), &["Alpha"]).await;
+    let tie_count = db
+        .get_statistics_at(tie_count_user, stats_reference_time())
+        .await
+        .unwrap()
+        .best_quality_keyword
+        .unwrap();
+    assert_eq!((tie_count.name.as_str(), tie_count.count), ("Alpha", 4));
+
+    // ... then the name in ascending order
+    let tie_name_user = 1233;
+    add_stat_entries(&db, tie_name_user, 3, Some(8), &["Charlie"]).await;
+    add_stat_entries(&db, tie_name_user, 3, Some(8), &["Bravo"]).await;
+    let tie_name = db
+        .get_statistics_at(tie_name_user, stats_reference_time())
+        .await
+        .unwrap()
+        .best_quality_keyword
+        .unwrap();
+    assert_eq!(tie_name.name, "Bravo");
+
+    // No keyword used often enough (or only without quality) -> None
+    let none_user = 1234;
+    add_stat_entries(&db, none_user, 2, Some(9), &["Zwei"]).await;
+    add_stat_entries(&db, none_user, 4, None, &["Unbewertet"]).await;
+    let none_stats = db
+        .get_statistics_at(none_user, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(none_stats.top_keywords.len(), 2);
+    assert_eq!(none_stats.best_quality_keyword, None);
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_without_keyword_data() {
+    let db = create_memory_db().await;
+    let user_id = 1240;
+
+    // No entries at all
+    let empty = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(empty.keyword_entry_count, 0);
+    assert!(empty.top_keywords.is_empty());
+    assert_eq!(empty.best_quality_keyword, None);
+
+    // Only entries without keywords
+    add_stat_entries(&db, user_id, 3, Some(8), &[]).await;
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-12 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.total_count, 4);
+    assert_eq!(stats.keyword_entry_count, 0);
+    assert!(stats.top_keywords.is_empty());
+    assert_eq!(stats.best_quality_keyword, None);
+
+    let text = orgasmus_tracker::utils::format_statistics_text(&stats, 2026);
+    assert!(!text.contains("Stichworte"));
+    assert!(!text.contains("🏆"));
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_exclude_other_users() {
+    let db = create_memory_db().await;
+    let user_a = 1250;
+    let user_b = 1251;
+
+    add_stat_entries(&db, user_a, 1, Some(5), &["Entspannt"]).await;
+    add_stat_entries(&db, user_a, 1, Some(9), &[]).await;
+    // Much more frequent keywords and better qualities of another user
+    add_stat_entries(&db, user_b, 5, Some(10), &["Entspannt", "Geheim"]).await;
+
+    let stats_a = db
+        .get_statistics_at(user_a, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats_a.avg_quality, Some(7.0));
+    assert_eq!(stats_a.keyword_entry_count, 1);
+    assert_eq!(
+        stats_a.top_keywords,
+        vec![kw_item("Entspannt", 1, 100, Some(5.0), Some(-2.0))]
+    );
+    assert_eq!(stats_a.best_quality_keyword, None);
+
+    let stats_b = db
+        .get_statistics_at(user_b, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats_b.keyword_entry_count, 5);
+    assert_eq!(
+        stats_b.top_keywords,
+        vec![
+            kw_item("Entspannt", 5, 100, Some(10.0), Some(0.0)),
+            kw_item("Geheim", 5, 100, Some(10.0), Some(0.0)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_include_keywords_no_longer_configured() {
+    let db = create_memory_db().await;
+    let user_id = 1260;
+    let current_config = orgasmus_tracker::config::parse_keywords("Entspannt,Spontan");
+
+    // Saved while "Altes Stichwort" was still configured (legacy column only,
+    // picked up by the backfill) and via the current code path
+    sqlx::query(
+        r#"
+        INSERT INTO entries (user_id, type, timestamp, quality, keywords, created_at)
+        VALUES
+            (?, 'detailed', '2026-09-01 10:00', 9, 'Altes Stichwort, Entspannt', '2026-09-01T10:00:00Z'),
+            (?, 'detailed', '2026-09-02 10:00', 7, 'Altes Stichwort', '2026-09-02T10:00:00Z');
+        "#,
+    )
+    .bind(user_id)
+    .bind(user_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.init_db().await.unwrap();
+    add_stat_entries(&db, user_id, 1, Some(8), &["Entspannt", "Gelöscht"]).await;
+
+    assert!(!current_config.contains(&"Altes Stichwort".to_string()));
+    assert!(!current_config.contains(&"Gelöscht".to_string()));
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.keyword_entry_count, 3);
+    assert_eq!(
+        stats.top_keywords,
+        vec![
+            kw_item("Entspannt", 2, 67, Some(8.5), Some(0.5)),
+            kw_item("Altes Stichwort", 2, 67, Some(8.0), Some(0.0)),
+            kw_item("Gelöscht", 1, 33, Some(8.0), Some(0.0)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_keyword_statistics_html_escaping_end_to_end() {
+    let db = create_memory_db().await;
+    let user_id = 1270;
+    add_stat_entries(&db, user_id, 3, Some(9), &["<b>&"]).await;
+
+    let stats = db
+        .get_statistics_at(user_id, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.top_keywords[0].name, "<b>&");
+
+    let text = orgasmus_tracker::utils::format_statistics_text(&stats, 2026);
+    assert!(text.contains("• 1. <b>&lt;b&gt;&amp;</b>: 3x · 100 % (⭐ 9.0, ±0.0)"));
+    assert!(text.contains("🏆 Beste Qualität: <b>&lt;b&gt;&amp;</b> (⭐ 9.0 bei 3x)"));
+    assert!(!text.contains("<b><b>&"));
 }

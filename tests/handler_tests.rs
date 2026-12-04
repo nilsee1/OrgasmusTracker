@@ -3,10 +3,11 @@ use std::collections::BTreeSet;
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
-    get_partner_name_prompt_text, parse_keyword_toggle_index, prepare_location_step,
-    prepare_partner_step, resolve_suggestion_index, selected_keywords, state_after_quality,
-    Command, State, KEYWORDS_PROMPT_TEXT, TOP_SUGGESTIONS_LIMIT,
+    draft_for_finish, format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
+    get_partner_name_prompt_text, is_current_keyboard, parse_keyword_toggle_index,
+    prepare_location_step, prepare_partner_step, resolve_suggestion_index, selected_keywords,
+    state_after_quality, Command, State, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
+    KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
     ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
@@ -16,7 +17,7 @@ use orgasmus_tracker::models::{
     DraftEntry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
     MAX_PARTNER_NAME_LENGTH,
 };
-use orgasmus_tracker::utils::parse_german_datetime;
+use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
 use teloxide::types::InlineKeyboardButtonKind;
 use teloxide::utils::command::BotCommands;
 use tempfile::NamedTempFile;
@@ -24,16 +25,25 @@ use tempfile::NamedTempFile;
 #[test]
 fn test_command_parsing() {
     assert_eq!(Command::parse("/start", "bot").unwrap(), Command::Start);
-    assert_eq!(Command::parse("/orgasmus", "bot").unwrap(), Command::Orgasmus);
+    assert_eq!(
+        Command::parse("/orgasmus", "bot").unwrap(),
+        Command::Orgasmus
+    );
     assert_eq!(Command::parse("/liste", "bot").unwrap(), Command::Liste);
     assert_eq!(Command::parse("/letzte", "bot").unwrap(), Command::Letzte);
     assert_eq!(Command::parse("/list", "bot").unwrap(), Command::List);
-    assert_eq!(Command::parse("/statistik", "bot").unwrap(), Command::Statistik);
+    assert_eq!(
+        Command::parse("/statistik", "bot").unwrap(),
+        Command::Statistik
+    );
     assert_eq!(Command::parse("/stats", "bot").unwrap(), Command::Stats);
     assert_eq!(Command::parse("/export", "bot").unwrap(), Command::Export);
     assert_eq!(Command::parse("/hilfe", "bot").unwrap(), Command::Hilfe);
     assert_eq!(Command::parse("/help", "bot").unwrap(), Command::Help);
-    assert_eq!(Command::parse("/abbrechen", "bot").unwrap(), Command::Abbrechen);
+    assert_eq!(
+        Command::parse("/abbrechen", "bot").unwrap(),
+        Command::Abbrechen
+    );
     assert_eq!(Command::parse("/cancel", "bot").unwrap(), Command::Cancel);
 }
 
@@ -485,14 +495,8 @@ fn test_format_user_log_fields_and_identifier() {
         "Nils (ID: 12345678)"
     );
     // Fallback to ID only when neither username nor first_name is set
-    assert_eq!(
-        format_user_log_fields(None, None, 12345678),
-        "ID: 12345678"
-    );
-    assert_eq!(
-        format_user_log_identifier(None, 987654),
-        "ID: 987654"
-    );
+    assert_eq!(format_user_log_fields(None, None, 12345678), "ID: 12345678");
+    assert_eq!(format_user_log_identifier(None, 987654), "ID: 987654");
 
     // Verify teloxide::types::User parsing with and without username
     let user_with_username: teloxide::types::User = serde_json::from_str(
@@ -504,10 +508,8 @@ fn test_format_user_log_fields_and_identifier() {
         "@nils_dev (ID: 12345678)"
     );
 
-    let user_without_username: teloxide::types::User = serde_json::from_str(
-        r#"{"id": 87654321, "is_bot": false, "first_name": "Max"}"#,
-    )
-    .unwrap();
+    let user_without_username: teloxide::types::User =
+        serde_json::from_str(r#"{"id": 87654321, "is_bot": false, "first_name": "Max"}"#).unwrap();
     assert_eq!(
         format_user_log_identifier(Some(&user_without_username), 87654321),
         "Max (ID: 87654321)"
@@ -527,6 +529,56 @@ fn test_keywords_prompt_text() {
         KEYWORDS_PROMPT_TEXT,
         "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:"
     );
+}
+
+#[test]
+fn test_keywords_alert_texts() {
+    assert_eq!(
+        KEYWORDS_STALE_MESSAGE_ALERT,
+        "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht."
+    );
+    // Telegram limits callback alert texts to 200 characters
+    assert!(KEYWORDS_STALE_MESSAGE_ALERT.chars().count() <= 200);
+    assert!(KEYWORDS_INACTIVE_ALERT.chars().count() <= 200);
+}
+
+#[test]
+fn test_is_current_keyboard() {
+    assert!(is_current_keyboard(Some(42), 42));
+    assert!(!is_current_keyboard(Some(42), 41));
+    assert!(!is_current_keyboard(Some(42), 43));
+    // Without a known keyboard message no callback is accepted
+    assert!(!is_current_keyboard(None, 42));
+    assert!(!is_current_keyboard(None, 0));
+}
+
+#[test]
+fn test_keyword_callbacks_only_accepted_from_current_message() {
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        quality: Some(7),
+        ..Default::default()
+    };
+
+    // The quality message (id 10) is edited into the keyword selection
+    let state = state_after_quality(draft, &config_keywords(), Some(10));
+    assert!(is_current_keyboard(state.last_keyboard_msg_id(), 10));
+    assert!(!is_current_keyboard(state.last_keyboard_msg_id(), 9));
+
+    // Typing text re-sends the keyboard in a new message (id 11): the old one is stale
+    let State::Keywords {
+        draft, selected, ..
+    } = state
+    else {
+        panic!("expected State::Keywords");
+    };
+    let resent = State::Keywords {
+        draft,
+        selected,
+        last_keyboard_msg_id: Some(11),
+    };
+    assert!(is_current_keyboard(resent.last_keyboard_msg_id(), 11));
+    assert!(!is_current_keyboard(resent.last_keyboard_msg_id(), 10));
 }
 
 #[test]
@@ -621,9 +673,132 @@ fn test_keyword_selection_flow() {
     assert_eq!(selected, BTreeSet::from([0, 3]));
 
     // "Weiter" copies the selection into the draft in config order
-    draft.keywords = selected_keywords(&keywords, &selected);
-    assert_eq!(draft.keywords, vec!["Entspannt", "Romantisch"]);
+    draft.keywords = Some(selected_keywords(&keywords, &selected));
+    assert_eq!(
+        draft.keywords,
+        Some(vec!["Entspannt".to_string(), "Romantisch".to_string()])
+    );
     assert_eq!(draft.quality, Some(8));
+}
+
+fn draft_with_keywords(keywords: Option<Vec<String>>) -> DraftEntry {
+    DraftEntry {
+        r#type: "detailed".to_string(),
+        timestamp: Some("2026-10-20 18:00".to_string()),
+        quality: Some(8),
+        keywords,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_draft_for_finish_before_keyword_step_keeps_keywords_unset() {
+    let keywords = config_keywords();
+    let draft = draft_with_keywords(None);
+
+    let states = [
+        State::DateTime {
+            draft: draft.clone(),
+            last_keyboard_msg_id: Some(1),
+        },
+        State::Company {
+            draft: draft.clone(),
+            last_keyboard_msg_id: Some(1),
+        },
+        State::PartnerName {
+            draft: draft.clone(),
+            suggestions: vec!["Julia".to_string()],
+            last_keyboard_msg_id: Some(1),
+        },
+        State::Location {
+            draft: draft.clone(),
+            suggestions: Vec::new(),
+            last_keyboard_msg_id: Some(1),
+        },
+        State::Quality {
+            draft: draft.clone(),
+            last_keyboard_msg_id: Some(1),
+        },
+    ];
+
+    for state in states {
+        let finished = draft_for_finish(state, &keywords);
+        assert_eq!(finished, draft);
+        assert_eq!(finished.keywords, None);
+        // The summary must not suggest a deliberate "no keywords" choice
+        assert!(!format_detailed_summary(&finished).contains("Stichworte"));
+    }
+
+    // Finishing from the type selection starts from an empty detailed draft
+    for state in [
+        State::Start,
+        State::ChooseType {
+            last_keyboard_msg_id: Some(1),
+        },
+    ] {
+        let finished = draft_for_finish(state, &keywords);
+        assert_eq!(finished.r#type, "detailed");
+        assert_eq!(finished.keywords, None);
+    }
+}
+
+#[test]
+fn test_draft_for_finish_in_keyword_step_completes_selection() {
+    let keywords = config_keywords();
+
+    // Finishing without a selection is a deliberate "Keine"
+    let empty = draft_for_finish(
+        State::Keywords {
+            draft: draft_with_keywords(None),
+            selected: BTreeSet::new(),
+            last_keyboard_msg_id: Some(1),
+        },
+        &keywords,
+    );
+    assert_eq!(empty.keywords, Some(Vec::new()));
+    assert!(format_detailed_summary(&empty).contains("🏷️ <b>Stichworte:</b> <i>Keine</i>"));
+
+    // Finishing with a selection stores it in config order
+    let selected = draft_for_finish(
+        State::Keywords {
+            draft: draft_with_keywords(None),
+            selected: BTreeSet::from([2, 0]),
+            last_keyboard_msg_id: Some(1),
+        },
+        &keywords,
+    );
+    assert_eq!(
+        selected.keywords,
+        Some(vec!["Entspannt".to_string(), "Spontan".to_string()])
+    );
+    assert!(format_detailed_summary(&selected).contains("🏷️ <b>Stichworte:</b> Entspannt, Spontan"));
+}
+
+#[test]
+fn test_draft_for_finish_in_description_keeps_keyword_step_result() {
+    let keywords = config_keywords();
+
+    // Keyword step completed via "Weiter" (with or without selection)
+    for result in [Some(Vec::new()), Some(vec!["Intensiv".to_string()])] {
+        let finished = draft_for_finish(
+            State::Description {
+                draft: draft_with_keywords(result.clone()),
+                last_keyboard_msg_id: Some(1),
+            },
+            &keywords,
+        );
+        assert_eq!(finished.keywords, result);
+    }
+
+    // No keywords configured: the step was skipped and stays unset
+    let skipped = draft_for_finish(
+        State::Description {
+            draft: draft_with_keywords(None),
+            last_keyboard_msg_id: Some(1),
+        },
+        &[],
+    );
+    assert_eq!(skipped.keywords, None);
 }
 
 #[test]
@@ -635,7 +810,7 @@ fn test_draft_entry_serde_round_trip_with_keywords() {
         partner_name: None,
         location: Some("Zuhause".to_string()),
         quality: Some(9),
-        keywords: vec!["Entspannt".to_string(), "Romantisch".to_string()],
+        keywords: Some(vec!["Entspannt".to_string(), "Romantisch".to_string()]),
         description: Some("Schön".to_string()),
     };
 
@@ -644,10 +819,29 @@ fn test_draft_entry_serde_round_trip_with_keywords() {
     let restored: DraftEntry = serde_json::from_str(&json).unwrap();
     assert_eq!(restored, draft);
 
-    // Drafts serialized before keywords existed still deserialize
+    // "Step completed, nothing selected" and "step not reached" stay distinct
+    let completed_empty = DraftEntry {
+        keywords: Some(Vec::new()),
+        ..draft.clone()
+    };
+    let json_empty = serde_json::to_string(&completed_empty).unwrap();
+    assert!(json_empty.contains(r#""keywords":[]"#));
+    let restored_empty: DraftEntry = serde_json::from_str(&json_empty).unwrap();
+    assert_eq!(restored_empty.keywords, Some(Vec::new()));
+
+    let not_reached = DraftEntry {
+        keywords: None,
+        ..draft
+    };
+    let json_none = serde_json::to_string(&not_reached).unwrap();
+    assert!(json_none.contains(r#""keywords":null"#));
+    let restored_none: DraftEntry = serde_json::from_str(&json_none).unwrap();
+    assert_eq!(restored_none.keywords, None);
+
+    // Drafts serialized before keywords existed deserialize as "step not reached"
     let legacy = r#"{"type":"detailed","timestamp":null,"company":null,"partner_name":null,"location":null,"quality":5,"description":null}"#;
     let legacy_draft: DraftEntry = serde_json::from_str(legacy).unwrap();
-    assert!(legacy_draft.keywords.is_empty());
+    assert_eq!(legacy_draft.keywords, None);
     assert_eq!(legacy_draft.quality, Some(5));
 }
 
@@ -656,7 +850,7 @@ fn test_state_keywords_serde_round_trip() {
     let state = State::Keywords {
         draft: DraftEntry {
             r#type: "detailed".to_string(),
-            keywords: vec!["Spontan".to_string()],
+            keywords: Some(vec!["Spontan".to_string()]),
             ..Default::default()
         },
         selected: BTreeSet::from([0, 2]),

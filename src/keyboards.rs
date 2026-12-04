@@ -24,6 +24,10 @@ pub const QUALITY_PREFIX: &str = "QUALITY_";
 pub const KEYWORD_TOGGLE_PREFIX: &str = "KW_TOGGLE_";
 pub const KEYWORDS_DONE: &str = "KW_DONE";
 
+/// Keywords with at most this many characters count as short in the keyword
+/// keyboard and are placed two per row; longer ones get a full-width row.
+pub const KEYWORD_SHORT_LABEL_LENGTH: usize = 12;
+
 pub const ACTION_FINISH: &str = "ACTION_FINISH";
 pub const ACTION_CANCEL: &str = "ACTION_CANCEL";
 
@@ -35,15 +39,24 @@ pub const LIST_DELETE_CANCEL: &str = "LIST_DEL_CANCEL";
 
 pub fn get_choose_type_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback("⚡ Einfach (Jetzt)", TYPE_SIMPLE)],
-        vec![InlineKeyboardButton::callback("📝 Ausführlich", TYPE_DETAILED)],
+        vec![InlineKeyboardButton::callback(
+            "⚡ Einfach (Jetzt)",
+            TYPE_SIMPLE,
+        )],
+        vec![InlineKeyboardButton::callback(
+            "📝 Ausführlich",
+            TYPE_DETAILED,
+        )],
         vec![InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL)],
     ])
 }
 
 pub fn get_datetime_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback("🕒 Jetzt (Aktuelle Zeit)", TIME_NOW)],
+        vec![InlineKeyboardButton::callback(
+            "🕒 Jetzt (Aktuelle Zeit)",
+            TIME_NOW,
+        )],
         vec![
             InlineKeyboardButton::callback("✅ Fertigstellen", ACTION_FINISH),
             InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL),
@@ -122,11 +135,15 @@ pub fn get_location_keyboard(locations: &[String]) -> InlineKeyboardMarkup {
 
 pub fn get_quality_keyboard() -> InlineKeyboardMarkup {
     let row1 = (1..=5)
-        .map(|i| InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i)))
+        .map(|i| {
+            InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i))
+        })
         .collect::<Vec<_>>();
 
     let row2 = (6..=10)
-        .map(|i| InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i)))
+        .map(|i| {
+            InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i))
+        })
         .collect::<Vec<_>>();
 
     let row3 = vec![
@@ -138,31 +155,42 @@ pub fn get_quality_keyboard() -> InlineKeyboardMarkup {
 }
 
 /// Build the multi-select keyword keyboard: up to `MAX_KEYWORDS` toggle buttons
-/// (2 per row, ☑️/⬜), a "Weiter" button and the finish/cancel row.
+/// (☑️/⬜) in config order, a "Weiter" button and the finish/cancel row.
+///
+/// Layout: a keyword longer than `KEYWORD_SHORT_LABEL_LENGTH` characters gets
+/// its own full-width row, two consecutive short keywords share a row, and a
+/// short keyword followed by a long one sits alone in its row.
 pub fn get_keywords_keyboard(
     keywords: &[String],
     selected: &BTreeSet<usize>,
 ) -> InlineKeyboardMarkup {
     let capped = &keywords[..keywords.len().min(MAX_KEYWORDS)];
 
-    let buttons: Vec<InlineKeyboardButton> = capped
-        .iter()
-        .enumerate()
-        .map(|(idx, keyword)| {
-            let icon = if selected.contains(&idx) {
-                "☑️"
-            } else {
-                "⬜"
-            };
-            InlineKeyboardButton::callback(
-                format!("{} {}", icon, keyword),
-                format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx),
-            )
-        })
-        .collect();
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    // A short keyword waiting for a second short keyword to share its row
+    let mut pending_short: Option<InlineKeyboardButton> = None;
 
-    let mut rows: Vec<Vec<InlineKeyboardButton>> =
-        buttons.chunks(2).map(|chunk| chunk.to_vec()).collect();
+    for (idx, keyword) in capped.iter().enumerate() {
+        let icon = if selected.contains(&idx) {
+            "☑️"
+        } else {
+            "⬜"
+        };
+        let button = InlineKeyboardButton::callback(
+            format!("{} {}", icon, keyword),
+            format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx),
+        );
+
+        if keyword.chars().count() > KEYWORD_SHORT_LABEL_LENGTH {
+            rows.extend(pending_short.take().map(|short| vec![short]));
+            rows.push(vec![button]);
+        } else if let Some(short) = pending_short.take() {
+            rows.push(vec![short, button]);
+        } else {
+            pending_short = Some(button);
+        }
+    }
+    rows.extend(pending_short.map(|short| vec![short]));
 
     let selected_count = selected.iter().filter(|&&idx| idx < capped.len()).count();
     let next_label = if selected_count > 0 {
@@ -213,10 +241,8 @@ pub fn get_liste_delete_select_keyboard(
         ));
     }
 
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = buttons
-        .chunks(5)
-        .map(|chunk| chunk.to_vec())
-        .collect();
+    let mut rows: Vec<Vec<InlineKeyboardButton>> =
+        buttons.chunks(5).map(|chunk| chunk.to_vec()).collect();
 
     if !selected_ids.is_empty() {
         rows.push(vec![InlineKeyboardButton::callback(
@@ -245,4 +271,3 @@ pub fn get_liste_delete_confirm_keyboard() -> InlineKeyboardMarkup {
         ],
     ])
 }
-

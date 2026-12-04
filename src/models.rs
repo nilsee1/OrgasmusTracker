@@ -15,7 +15,7 @@ pub const MAX_DESCRIPTION_LENGTH: usize = 300;
 pub const MAX_KEYWORDS: usize = 10;
 
 /// Maximum allowed length (in characters) of a single configured keyword.
-pub const MAX_KEYWORD_LENGTH: usize = 32;
+pub const MAX_KEYWORD_LENGTH: usize = 20;
 
 /// Separator used to store multiple selected keywords in a single database column.
 pub const KEYWORD_SEPARATOR: &str = ", ";
@@ -62,8 +62,11 @@ pub struct DraftEntry {
     pub partner_name: Option<String>,
     pub location: Option<String>,
     pub quality: Option<i64>,
+    /// Keyword step result: `None` if the step was never completed (skipped,
+    /// not configured, or finished early), `Some(vec![])` if it was completed
+    /// without a selection, `Some(list)` for the selected keywords.
     #[serde(default)]
-    pub keywords: Vec<String>,
+    pub keywords: Option<Vec<String>>,
     pub description: Option<String>,
 }
 
@@ -73,6 +76,27 @@ pub struct RankedStatItem {
     pub name: String,
     pub count: i64,
     pub avg_quality: Option<f64>,
+}
+
+/// Maximum number of keywords listed in the "Top Stichworte" statistics section.
+pub const TOP_KEYWORDS_STATS_LIMIT: i64 = 5;
+
+/// Minimum number of uses for a keyword to qualify as "Beste Qualität".
+pub const BEST_KEYWORD_MIN_COUNT: i64 = 3;
+
+/// A keyword in the statistics, with its usage and quality figures.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct KeywordStatItem {
+    pub name: String,
+    /// Number of the user's entries with this keyword.
+    pub count: i64,
+    /// `count` as a rounded percentage of the user's entries with keywords.
+    pub share_percent: i64,
+    /// Average quality of the entries with this keyword (1 decimal), ignoring
+    /// entries without a quality; `None` if none of them has one.
+    pub avg_quality: Option<f64>,
+    /// `avg_quality` minus the overall average quality (1 decimal).
+    pub quality_delta: Option<f64>,
 }
 
 /// Distribution of entries across times of day.
@@ -105,6 +129,8 @@ pub struct StatsSummary {
     pub avg_days_between: Option<f64>,
     pub most_active_weekday: Option<(String, i64)>,
     pub time_of_day: TimeOfDayDistribution,
+    /// Number of the user's entries with at least one keyword.
+    pub keyword_entry_count: i64,
+    pub top_keywords: Vec<KeywordStatItem>,
+    pub best_quality_keyword: Option<KeywordStatItem>,
 }
-
-

@@ -15,12 +15,15 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
   - **📝 Ausführlicher Modus:** Erfasst schrittweise Datum/Uhrzeit (mit Schnellauswahl *Jetzt* und Zukunftsvalidierung), Begleitung (*Alleine* oder *Mit anderer Person* + Name mit Längenprüfung), Qualität (Skala *1 bis 10*), Stichworte und Notizen (max. 300 Zeichen).
-  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt.
+  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt. Wird schon vor dem Stichwort-Schritt `✅ Fertigstellen` gewählt, zeigt die Zusammenfassung keine Stichwort-Zeile (statt *Keine*).
   - **Globale Navigation:** In jedem Schritt stehen `✅ Fertigstellen` (speichert alle bisherigen Angaben) und `❌ Abbruch` (verwirft den Entwurf) bereit.
   - **Saubere UI:** Vorherige Inline-Keyboards werden bei Texteingaben automatisch entfernt.
 - **📜 Verlauf, Historie & Löschen (`/liste` oder `/letzte`):**
   - Listet die letzten 10 Einträge des anfragenden Nutzers chronologisch sortiert mit allen Details auf.
   - **Interaktive Löschfunktion:** Über den Button `🗑️ Einträge löschen` können Einträge mit Checkboxen (`⬜` / `☑️`) markiert und nach einer Sicherheitsabfrage per Batch-Delete in einer einzigen Transaktion gelöscht werden.
+- **📈 Statistiken (`/statistik` oder `/stats`):**
+  - Einträge nach Zeitraum (7/30/365 Tage, laufendes Jahr, Vorjahr), Begleitung, Ø Qualität, Serien & Abstände, Zeit-Muster sowie Top Orte und Top Partner.
+  - **🏷️ Top Stichworte:** Die 5 häufigsten Stichworte mit Anzahl, Anteil an allen Einträgen mit Stichworten, Ø Qualität und Abweichung vom Gesamtschnitt (z.B. `+0.6`, `−0.5`, `±0.0`), dazu das Stichwort mit der besten Ø Qualität unter allen, die mindestens 3-mal verwendet wurden. Stichworte, die nicht mehr in `KEYWORDS` stehen, zählen weiterhin mit.
 - **🐳 DevOps & Container-Ready:**
   - Schlankes Multi-Stage `Dockerfile` basierend auf `rust:1-slim` und `debian:12-slim`.
   - Ausführung unter dediziertem Non-Root-Benutzer (`appuser:10001`).
@@ -59,6 +62,18 @@ Die SQLite-Tabelle wird beim Start automatisch initialisiert:
 | `created_at` | `TEXT NOT NULL` | ISO-8601 Zeitstempel der Erstellung |
 
 Ein Index auf `(user_id, timestamp DESC, id DESC)` garantiert schnelle Abfragen für die Historie.
+
+### Stichwort-Tabelle (`entry_keywords`)
+
+Für die Stichwort-Statistiken wird jedes ausgewählte Stichwort zusätzlich als eigene Zeile gespeichert:
+
+| Spalte | Typ | Beschreibung |
+| :--- | :--- | :--- |
+| `entry_id` | `INTEGER NOT NULL` | Verweis auf `entries(id)` (`ON DELETE CASCADE`) |
+| `keyword` | `TEXT NOT NULL` | Das Stichwort |
+| `position` | `INTEGER NOT NULL` | Reihenfolge in der Auswahl (ab `0`) |
+
+Primärschlüssel ist `(entry_id, keyword)`, ein Index auf `keyword` beschleunigt die Auswertung. Neue Einträge schreiben die Stichworte in einer Transaktion in beide Tabellen; `entries.keywords` bleibt die Quelle für `/liste` und den CSV-Export, sodass ein Rollback auf v1.2.0 möglich bleibt. Beim Start werden Einträge mit gefüllter `keywords`-Spalte, aber ohne Zeilen in `entry_keywords` automatisch nachgetragen (idempotent).
 
 ---
 
@@ -115,7 +130,7 @@ KEYWORDS=Entspannt,Intensiv,Spontan,Romantisch,Morgens
 RUST_LOG=info
 ```
 
-**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 32 Zeichen lang sein. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
+**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 20 Zeichen lang sein. Stichworte mit bis zu 12 Zeichen stehen zu zweit in einer Button-Zeile, längere bekommen eine eigene Zeile. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
 
 ---
 
@@ -158,7 +173,7 @@ docker compose restart
 Falls du den Bot direkt mit Rust ausführen möchtest:
 
 ### 1. Tests ausführen
-Das Projekt enthält eine umfassende Testsuite mit 28 Unit- und Integrationstests:
+Das Projekt enthält eine umfassende Testsuite mit 128 Unit- und Integrationstests:
 
 ```bash
 cargo test
@@ -174,7 +189,7 @@ cargo run --release
 ## 🔄 CI/CD mit GitHub Actions & GitHub Container Registry (ghcr.io)
 
 Die im Repository enthaltene Workflow-Datei [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) übernimmt vollautomatisch:
-1. **Automatisierte Tests:** Führt bei jedem Push und Pull Request die gesamte Rust-Testsuite (`cargo test`) aus.
+1. **Automatisierte Prüfungen:** Prüft bei jedem Push und Pull Request die Formatierung (`cargo fmt --all -- --check`) und Lints (`cargo clippy --all-targets -- -D warnings`) und führt die gesamte Rust-Testsuite (`cargo test`) aus.
 2. **Multi-Arch Docker Build & Push:**
    - Baut das schlanke Produktions-Image via Multi-Stage-Build und veröffentlicht es auf `ghcr.io`.
    - Tags: `:latest`, `:sha-...` und semantische Versionen (`:v*`).

@@ -1,13 +1,15 @@
-use std::collections::BTreeSet;
-use std::sync::Mutex;
-use orgasmus_tracker::config::{get_commit_sha, parse_keywords, resolve_commit_sha, Config};
+use orgasmus_tracker::config::{
+    get_commit_sha, parse_keywords, resolve_commit_sha, Config, ConfigError,
+};
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
     Entry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH,
     MAX_PARTNER_NAME_LENGTH,
 };
-use teloxide::types::InlineKeyboardButtonKind;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Mutex;
+use teloxide::types::{InlineKeyboardButtonKind, InlineKeyboardMarkup};
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -44,35 +46,105 @@ fn test_is_user_allowed() {
     assert!(!config.is_user_allowed(99999));
 }
 
+/// Variable lookup backed by a map, for `Config::from_lookup`.
+fn lookup_from(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let map: HashMap<String, String> = vars
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    move |key| map.get(key).cloned()
+}
+
 #[test]
-fn test_config_from_env_without_location_presets() {
-    let _guard = ENV_MUTEX.lock().unwrap();
-    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
-    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
-    let prev_presets = std::env::var("LOCATION_PRESETS").ok();
-
-    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN");
-    std::env::set_var("ALLOWED_USER_IDS", "111,222");
-    std::env::remove_var("LOCATION_PRESETS");
-
-    let cfg = Config::from_env().expect("Config should load without LOCATION_PRESETS");
+fn test_config_from_lookup_without_location_presets() {
+    let cfg = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("ALLOWED_USER_IDS", "111,222"),
+    ]))
+    .expect("Config should load without LOCATION_PRESETS");
     assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
     assert!(cfg.is_user_allowed(111));
     assert!(cfg.is_user_allowed(222));
 
-    // Restore original environment variables
-    match prev_token {
-        Some(v) => std::env::set_var("TELEGRAM_BOT_TOKEN", v),
-        None => std::env::remove_var("TELEGRAM_BOT_TOKEN"),
+    // The removed LOCATION_PRESETS variable is ignored if it is still set
+    let cfg_legacy = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("LOCATION_PRESETS", "Zuhause,Hotel"),
+    ]))
+    .expect("Config should load with a leftover LOCATION_PRESETS");
+    assert_eq!(cfg_legacy.bot_token, "123456:TEST_TOKEN");
+}
+
+#[test]
+fn test_config_from_lookup_requires_bot_token() {
+    for vars in [
+        vec![("ALLOWED_USER_IDS", "111")],
+        vec![("TELEGRAM_BOT_TOKEN", ""), ("ALLOWED_USER_IDS", "111")],
+        vec![("TELEGRAM_BOT_TOKEN", "   "), ("ALLOWED_USER_IDS", "111")],
+    ] {
+        let res = Config::from_lookup(lookup_from(&vars));
+        assert!(
+            matches!(res, Err(ConfigError::MissingBotToken)),
+            "{:?}",
+            vars
+        );
     }
-    match prev_allowed {
-        Some(v) => std::env::set_var("ALLOWED_USER_IDS", v),
-        None => std::env::remove_var("ALLOWED_USER_IDS"),
-    }
-    match prev_presets {
-        Some(v) => std::env::set_var("LOCATION_PRESETS", v),
-        None => std::env::remove_var("LOCATION_PRESETS"),
-    }
+}
+
+#[test]
+fn test_config_from_lookup_defaults() {
+    let cfg = Config::from_lookup(lookup_from(&[("TELEGRAM_BOT_TOKEN", "token")])).unwrap();
+    assert_eq!(cfg.bot_token, "token");
+    assert!(cfg.allowed_user_ids.is_empty());
+    assert_eq!(cfg.db_path, "/app/data/tracker.db");
+    assert_eq!(cfg.timezone, chrono_tz::Europe::Berlin);
+    assert!(cfg.keywords.is_empty());
+}
+
+#[test]
+fn test_config_from_lookup_trims_and_parses_values() {
+    let cfg = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "  123456:TEST_TOKEN \n"),
+        ("ALLOWED_USER_IDS", " 111 , abc, 222 "),
+        ("DB_PATH", "  ./data/tracker.db "),
+        ("TZ", " America/New_York "),
+    ]))
+    .unwrap();
+    assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
+    assert_eq!(cfg.allowed_user_ids.len(), 2);
+    assert!(cfg.is_user_allowed(111));
+    assert!(cfg.is_user_allowed(222));
+    assert_eq!(cfg.db_path, "./data/tracker.db");
+    assert_eq!(cfg.timezone, chrono_tz::America::New_York);
+
+    // An unknown time zone falls back to Europe/Berlin
+    let cfg_bad_tz = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "token"),
+        ("TZ", "Mars/Olympus_Mons"),
+    ]))
+    .unwrap();
+    assert_eq!(cfg_bad_tz.timezone, chrono_tz::Europe::Berlin);
+}
+
+#[test]
+fn test_config_from_env_reads_process_environment() {
+    // `from_env` is a thin wrapper around `from_lookup`: only check that it
+    // reads the process environment. Variables that are set win over a
+    // local .env file, so this does not depend on one being present.
+    let _guard = ENV_MUTEX.lock().unwrap();
+    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
+    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
+
+    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:ENV_TOKEN");
+    std::env::set_var("ALLOWED_USER_IDS", "333");
+    let cfg = Config::from_env();
+
+    restore_env("TELEGRAM_BOT_TOKEN", prev_token);
+    restore_env("ALLOWED_USER_IDS", prev_allowed);
+
+    let cfg = cfg.expect("Config should load from the process environment");
+    assert_eq!(cfg.bot_token, "123456:ENV_TOKEN");
+    assert!(cfg.is_user_allowed(333));
 }
 
 #[test]
@@ -110,10 +182,7 @@ fn test_keyboards_structure() {
     // Choose type keyboard
     let choose_kb = get_choose_type_keyboard();
     assert_eq!(choose_kb.inline_keyboard.len(), 3);
-    assert_eq!(
-        choose_kb.inline_keyboard[0][0].text,
-        "⚡ Einfach (Jetzt)"
-    );
+    assert_eq!(choose_kb.inline_keyboard[0][0].text, "⚡ Einfach (Jetzt)");
 
     // DateTime keyboard
     let dt_kb = get_datetime_keyboard();
@@ -128,7 +197,10 @@ fn test_keyboards_structure() {
     let location_kb_empty = get_location_keyboard(&[]);
     assert_eq!(location_kb_empty.inline_keyboard.len(), 1);
     assert_eq!(location_kb_empty.inline_keyboard[0].len(), 2);
-    assert_eq!(location_kb_empty.inline_keyboard[0][0].text, "✅ Fertigstellen");
+    assert_eq!(
+        location_kb_empty.inline_keyboard[0][0].text,
+        "✅ Fertigstellen"
+    );
     assert_eq!(location_kb_empty.inline_keyboard[0][1].text, "❌ Abbruch");
 
     // Location keyboard - 1..=4 items (plus manual entry + finish/cancel)
@@ -176,7 +248,10 @@ fn test_keyboards_structure() {
     let partner_kb_empty = get_partner_name_keyboard(&[]);
     assert_eq!(partner_kb_empty.inline_keyboard.len(), 1);
     assert_eq!(partner_kb_empty.inline_keyboard[0].len(), 2);
-    assert_eq!(partner_kb_empty.inline_keyboard[0][0].text, "✅ Fertigstellen");
+    assert_eq!(
+        partner_kb_empty.inline_keyboard[0][0].text,
+        "✅ Fertigstellen"
+    );
     assert_eq!(partner_kb_empty.inline_keyboard[0][1].text, "❌ Abbruch");
 
     // Partner keyboard - 1..=4 items (plus manual entry + finish/cancel)
@@ -266,8 +341,12 @@ fn test_keyboards_structure() {
     let select_kb_selected = get_liste_delete_select_keyboard(&entries, &selected);
     // 2 entries in row 1, 1 confirm row, 1 cancel row -> 3 rows
     assert_eq!(select_kb_selected.inline_keyboard.len(), 3);
-    assert!(select_kb_selected.inline_keyboard[0][0].text.contains("☑️ 1"));
-    assert!(select_kb_selected.inline_keyboard[1][0].text.contains("🗑️ Auswahl löschen (1)"));
+    assert!(select_kb_selected.inline_keyboard[0][0]
+        .text
+        .contains("☑️ 1"));
+    assert!(select_kb_selected.inline_keyboard[1][0]
+        .text
+        .contains("🗑️ Auswahl löschen (1)"));
 
     // Confirm dialog keyboard
     let confirm_kb = get_liste_delete_confirm_keyboard();
@@ -284,10 +363,7 @@ fn test_resolve_commit_sha_precedence_and_fallbacks() {
     );
 
     // Compile-time SHA used when runtime env is unset or placeholder
-    assert_eq!(
-        resolve_commit_sha(Some("abc1234"), None, None),
-        "abc1234"
-    );
+    assert_eq!(resolve_commit_sha(Some("abc1234"), None, None), "abc1234");
     assert_eq!(
         resolve_commit_sha(Some("abc1234"), Some("unknown"), None),
         "abc1234"
@@ -351,7 +427,8 @@ fn restore_env(key: &str, previous: Option<String>) {
 #[test]
 fn test_keyword_limit_constants() {
     assert_eq!(MAX_KEYWORDS, 10);
-    assert_eq!(MAX_KEYWORD_LENGTH, 32);
+    assert_eq!(MAX_KEYWORD_LENGTH, 20);
+    assert_eq!(KEYWORD_SHORT_LABEL_LENGTH, 12);
 }
 
 #[test]
@@ -437,32 +514,43 @@ fn test_parse_keywords_skipped_items_do_not_count_towards_cap() {
 }
 
 #[test]
-fn test_config_from_env_keywords() {
-    let _guard = ENV_MUTEX.lock().unwrap();
-    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
-    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
-    let prev_keywords = std::env::var("KEYWORDS").ok();
+fn test_config_from_lookup_keywords() {
+    let base = [
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("ALLOWED_USER_IDS", "111"),
+    ];
 
-    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN");
-    std::env::set_var("ALLOWED_USER_IDS", "111");
-
-    std::env::set_var("KEYWORDS", " Entspannt, intensiv ,ENTSPANNT,, Spontan");
-    let cfg = Config::from_env().expect("Config should load with KEYWORDS");
+    let with_keywords = [
+        base[0],
+        base[1],
+        ("KEYWORDS", " Entspannt, intensiv ,ENTSPANNT,, Spontan"),
+    ];
+    let cfg =
+        Config::from_lookup(lookup_from(&with_keywords)).expect("Config should load with KEYWORDS");
     assert_eq!(cfg.keywords, strings(&["Entspannt", "intensiv", "Spontan"]));
 
     // An empty KEYWORDS value is valid and yields no keywords
-    std::env::set_var("KEYWORDS", "");
-    let cfg_empty = Config::from_env().expect("Config should load with empty KEYWORDS");
+    let empty_keywords = [base[0], base[1], ("KEYWORDS", "")];
+    let cfg_empty = Config::from_lookup(lookup_from(&empty_keywords))
+        .expect("Config should load with empty KEYWORDS");
     assert!(cfg_empty.keywords.is_empty());
 
     // A missing KEYWORDS variable must not prevent the bot from starting
-    std::env::remove_var("KEYWORDS");
-    let cfg_missing = Config::from_env().expect("Config should load without KEYWORDS");
-    assert!(cfg_missing.keywords.len() <= MAX_KEYWORDS);
+    let cfg_missing =
+        Config::from_lookup(lookup_from(&base)).expect("Config should load without KEYWORDS");
+    assert!(cfg_missing.keywords.is_empty());
 
-    restore_env("TELEGRAM_BOT_TOKEN", prev_token);
-    restore_env("ALLOWED_USER_IDS", prev_allowed);
-    restore_env("KEYWORDS", prev_keywords);
+    // Too long keywords are skipped, at most MAX_KEYWORDS are kept
+    let too_long = "X".repeat(MAX_KEYWORD_LENGTH + 1);
+    let many = (1..=12)
+        .map(|i| format!("KW{}", i))
+        .chain(std::iter::once(too_long))
+        .collect::<Vec<_>>()
+        .join(",");
+    let many_keywords = [base[0], base[1], ("KEYWORDS", many.as_str())];
+    let cfg_many = Config::from_lookup(lookup_from(&many_keywords)).unwrap();
+    assert_eq!(cfg_many.keywords.len(), MAX_KEYWORDS);
+    assert_eq!(cfg_many.keywords[0], "KW1");
 }
 
 fn numbered_keywords(count: usize) -> Vec<String> {
@@ -473,9 +561,13 @@ fn numbered_keywords(count: usize) -> Vec<String> {
 fn test_keywords_keyboard_button_counts_and_layout() {
     for (count, expected_buttons) in [(0usize, 0usize), (3, 3), (10, 10), (12, 10)] {
         let keywords = numbered_keywords(count);
+        // "Stichwort 1" .. "Stichwort 12" are all short labels
+        assert!(keywords
+            .iter()
+            .all(|k| k.chars().count() <= KEYWORD_SHORT_LABEL_LENGTH));
         let kb = get_keywords_keyboard(&keywords, &BTreeSet::new());
 
-        // Keyword rows (2 per row) + "Weiter" row + finish/cancel row
+        // Short keyword rows (2 per row) + "Weiter" row + finish/cancel row
         let keyword_row_count = expected_buttons.div_ceil(2);
         assert_eq!(kb.inline_keyboard.len(), keyword_row_count + 2);
 
@@ -573,6 +665,148 @@ fn test_keywords_keyboard_callback_data_within_telegram_limit() {
         }
     }
 
-    // 10 keyword buttons in 5 rows, all selected
-    assert_eq!(kb.inline_keyboard[5][0].text, "➡️ Weiter (10)");
+    // Max-length keywords are long labels: 10 full-width rows, all selected
+    assert_eq!(
+        keyword_row_layout(&kb),
+        (0..MAX_KEYWORDS).map(|idx| vec![idx]).collect::<Vec<_>>()
+    );
+    assert_eq!(kb.inline_keyboard[10][0].text, "➡️ Weiter (10)");
+}
+
+/// Keyword indices per keyword row, read from the `KW_TOGGLE_<idx>` callback data.
+fn keyword_row_layout(kb: &InlineKeyboardMarkup) -> Vec<Vec<usize>> {
+    kb.inline_keyboard
+        .iter()
+        .filter_map(|row| {
+            let indices: Vec<usize> = row
+                .iter()
+                .filter_map(|btn| match &btn.kind {
+                    InlineKeyboardButtonKind::CallbackData(data) => {
+                        data.strip_prefix(KEYWORD_TOGGLE_PREFIX)?.parse().ok()
+                    }
+                    _ => None,
+                })
+                .collect();
+            (!indices.is_empty()).then_some(indices)
+        })
+        .collect()
+}
+
+/// Build the keyboard for `keywords` (none selected) and return its keyword row layout.
+fn layout_for(keywords: &[String]) -> Vec<Vec<usize>> {
+    let kb = get_keywords_keyboard(keywords, &BTreeSet::new());
+    let layout = keyword_row_layout(&kb);
+    // Keyword rows come first, followed by the "Weiter" row and the finish/cancel row
+    assert_eq!(kb.inline_keyboard.len(), layout.len() + 2);
+    assert_eq!(
+        kb.inline_keyboard[layout.len()][0].kind,
+        InlineKeyboardButtonKind::CallbackData(KEYWORDS_DONE.to_string())
+    );
+    layout
+}
+
+#[test]
+fn test_keywords_keyboard_mixed_short_and_long_layout() {
+    // short, long, short+short, long, trailing short
+    let keywords = strings(&[
+        "Kurz",
+        "Sehr langes Wort",
+        "Ruhig",
+        "Wild",
+        "Noch ein langes",
+        "Ende",
+    ]);
+    assert_eq!(
+        layout_for(&keywords),
+        vec![vec![0], vec![1], vec![2, 3], vec![4], vec![5]]
+    );
+
+    // Long first, then pairs of short keywords
+    let keywords = strings(&["Ganz langes Wort", "Eins", "Zwei", "Drei"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0], vec![1, 2], vec![3]]);
+
+    // Consecutive long keywords each get their own row
+    let keywords = strings(&["Erstes langes Wort", "Zweites langes Wort", "Kurz"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0], vec![1], vec![2]]);
+
+    // Three short keywords before a long one: the pair stays, the third sits alone
+    let keywords = strings(&["Eins", "Zwei", "Drei", "Ein langes Wort"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0, 1], vec![2], vec![3]]);
+}
+
+#[test]
+fn test_keywords_keyboard_short_label_boundary_counts_characters() {
+    let short_ascii = "A".repeat(KEYWORD_SHORT_LABEL_LENGTH);
+    let long_ascii = "B".repeat(KEYWORD_SHORT_LABEL_LENGTH + 1);
+    // Multi-byte characters: 12 umlauts are 24 bytes but still a short label
+    let short_umlauts = "ä".repeat(KEYWORD_SHORT_LABEL_LENGTH);
+    let long_umlauts = "ö".repeat(KEYWORD_SHORT_LABEL_LENGTH + 1);
+
+    let keywords = vec![
+        short_ascii.clone(),
+        short_umlauts.clone(),
+        long_ascii.clone(),
+        long_umlauts.clone(),
+    ];
+    assert_eq!(layout_for(&keywords), vec![vec![0, 1], vec![2], vec![3]]);
+
+    let keywords = vec![short_umlauts, long_umlauts, short_ascii, long_ascii];
+    assert_eq!(
+        layout_for(&keywords),
+        vec![vec![0], vec![1], vec![2], vec![3]]
+    );
+}
+
+#[test]
+fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
+    let keywords = strings(&[
+        "Entspannt",
+        "Mit viel Vorspiel",
+        "Spontan",
+        "Intensiv",
+        "Morgens",
+        "Am Wochenende",
+        "Laut",
+        "Leise",
+        "Zärtlich",
+        "Draußen im Garten",
+        "Überzählig 1",
+        "Überzählig 2",
+    ]);
+    let selected: BTreeSet<usize> = [1, 4, 9, 11].into_iter().collect();
+    let kb = get_keywords_keyboard(&keywords, &selected);
+
+    // Only the first MAX_KEYWORDS keywords are shown
+    assert_eq!(
+        keyword_row_layout(&kb),
+        vec![
+            vec![0],
+            vec![1],
+            vec![2, 3],
+            vec![4],
+            vec![5],
+            vec![6, 7],
+            vec![8],
+            vec![9],
+        ]
+    );
+
+    // Labels and callback data still follow the config index
+    let buttons: Vec<_> = kb.inline_keyboard[..8].iter().flatten().collect();
+    assert_eq!(buttons.len(), MAX_KEYWORDS);
+    for (idx, btn) in buttons.iter().enumerate() {
+        let icon = if selected.contains(&idx) {
+            "☑️"
+        } else {
+            "⬜"
+        };
+        assert_eq!(btn.text, format!("{} {}", icon, keywords[idx]));
+        assert_eq!(
+            btn.kind,
+            InlineKeyboardButtonKind::CallbackData(format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx))
+        );
+    }
+
+    // Index 11 is not shown, so only 3 selections are counted
+    assert_eq!(kb.inline_keyboard[8][0].text, "➡️ Weiter (3)");
 }

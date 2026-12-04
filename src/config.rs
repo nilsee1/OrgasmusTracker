@@ -26,8 +26,14 @@ impl Config {
     /// Load configuration from environment variables and optional .env file.
     pub fn from_env() -> Result<Self, ConfigError> {
         let _ = dotenvy::dotenv();
+        Self::from_lookup(|key| env::var(key).ok())
+    }
 
-        let bot_token = env::var("TELEGRAM_BOT_TOKEN")
+    /// Build the configuration from a variable lookup (e.g. the process
+    /// environment or a map in tests). `lookup` returns `None` for variables
+    /// that are not set; all parsing, defaults and validation happen here.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let bot_token = lookup("TELEGRAM_BOT_TOKEN")
             .unwrap_or_default()
             .trim()
             .to_string();
@@ -36,15 +42,15 @@ impl Config {
             return Err(ConfigError::MissingBotToken);
         }
 
-        let raw_allowed = env::var("ALLOWED_USER_IDS").unwrap_or_default();
+        let raw_allowed = lookup("ALLOWED_USER_IDS").unwrap_or_default();
         let allowed_user_ids = Self::parse_allowed_user_ids(&raw_allowed);
 
-        let db_path = env::var("DB_PATH")
-            .unwrap_or_else(|_| "/app/data/tracker.db".to_string())
+        let db_path = lookup("DB_PATH")
+            .unwrap_or_else(|| "/app/data/tracker.db".to_string())
             .trim()
             .to_string();
 
-        let tz_str = env::var("TZ").unwrap_or_else(|_| "Europe/Berlin".to_string());
+        let tz_str = lookup("TZ").unwrap_or_else(|| "Europe/Berlin".to_string());
         let timezone = chrono_tz::Tz::from_str(tz_str.trim()).unwrap_or_else(|_| {
             log::warn!(
                 "Konnte Zeitzone '{}' nicht parsen. Fallback auf 'Europe/Berlin'.",
@@ -53,7 +59,7 @@ impl Config {
             chrono_tz::Europe::Berlin
         });
 
-        let raw_keywords = env::var("KEYWORDS").unwrap_or_default();
+        let raw_keywords = lookup("KEYWORDS").unwrap_or_default();
         let keywords = parse_keywords(&raw_keywords);
 
         Ok(Self {
@@ -176,4 +182,3 @@ pub fn get_commit_sha(compile_time_sha: Option<&str>) -> String {
         runtime_image_sha.as_deref(),
     )
 }
-
