@@ -214,6 +214,17 @@ pub const KEYWORDS_TEXT_HINT: &str = "⚠️ <b>Bitte die Buttons verwenden!</b>
 pub const KEYWORDS_INACTIVE_ALERT: &str =
     "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte starte mit /orgasmus neu.";
 
+/// Alert shown when a keyword button of an older message is pressed while the
+/// keyword selection is active in a newer message.
+pub const KEYWORDS_STALE_MESSAGE_ALERT: &str =
+    "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht.";
+
+/// Return true if a callback comes from the message that currently holds the
+/// step's keyboard (`last_keyboard_msg_id` of the dialogue state).
+pub fn is_current_keyboard(state_msg_id: Option<i32>, callback_msg_id: i32) -> bool {
+    state_msg_id == Some(callback_msg_id)
+}
+
 /// Prompt shown above the description keyboard.
 pub const DESCRIPTION_PROMPT_TEXT: &str = "📝 Möchtest du noch eine Beschreibung hinzufügen? Schicke einfach eine Nachricht oder klicke auf Fertigstellen:";
 
@@ -1178,10 +1189,12 @@ pub async fn handle_callback_query(
     // 13. Keywords: toggle a keyword selection
     if data.starts_with(KEYWORD_TOGGLE_PREFIX) {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (draft, mut selected) = match current_state {
+        let (draft, mut selected, last_keyboard_msg_id) = match current_state {
             State::Keywords {
-                draft, selected, ..
-            } => (draft, selected),
+                draft,
+                selected,
+                last_keyboard_msg_id,
+            } => (draft, selected, last_keyboard_msg_id),
             _ => {
                 bot.answer_callback_query(q.id.clone())
                     .text(KEYWORDS_INACTIVE_ALERT)
@@ -1190,6 +1203,20 @@ pub async fn handle_callback_query(
                 return Ok(());
             }
         };
+
+        if !is_current_keyboard(last_keyboard_msg_id, message_id.0) {
+            log::debug!(
+                "Ignoring keyword callback {} from stale message {} (current: {:?})",
+                data,
+                message_id.0,
+                last_keyboard_msg_id
+            );
+            bot.answer_callback_query(q.id.clone())
+                .text(KEYWORDS_STALE_MESSAGE_ALERT)
+                .show_alert(true)
+                .await?;
+            return Ok(());
+        }
 
         bot.answer_callback_query(q.id.clone()).await?;
 
@@ -1219,10 +1246,12 @@ pub async fn handle_callback_query(
     // 14. Keywords: selection finished, continue with the description
     if data == KEYWORDS_DONE {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (mut draft, selected) = match current_state {
+        let (mut draft, selected, last_keyboard_msg_id) = match current_state {
             State::Keywords {
-                draft, selected, ..
-            } => (draft, selected),
+                draft,
+                selected,
+                last_keyboard_msg_id,
+            } => (draft, selected, last_keyboard_msg_id),
             _ => {
                 bot.answer_callback_query(q.id.clone())
                     .text(KEYWORDS_INACTIVE_ALERT)
@@ -1231,6 +1260,20 @@ pub async fn handle_callback_query(
                 return Ok(());
             }
         };
+
+        if !is_current_keyboard(last_keyboard_msg_id, message_id.0) {
+            log::debug!(
+                "Ignoring keyword callback {} from stale message {} (current: {:?})",
+                data,
+                message_id.0,
+                last_keyboard_msg_id
+            );
+            bot.answer_callback_query(q.id.clone())
+                .text(KEYWORDS_STALE_MESSAGE_ALERT)
+                .show_alert(true)
+                .await?;
+            return Ok(());
+        }
 
         bot.answer_callback_query(q.id.clone()).await?;
         draft.keywords = Some(selected_keywords(&config.keywords, &selected));

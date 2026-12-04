@@ -4,9 +4,10 @@ use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     draft_for_finish, format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
-    get_partner_name_prompt_text, parse_keyword_toggle_index, prepare_location_step,
-    prepare_partner_step, resolve_suggestion_index, selected_keywords, state_after_quality,
-    Command, State, KEYWORDS_PROMPT_TEXT, TOP_SUGGESTIONS_LIMIT,
+    get_partner_name_prompt_text, is_current_keyboard, parse_keyword_toggle_index,
+    prepare_location_step, prepare_partner_step, resolve_suggestion_index, selected_keywords,
+    state_after_quality, Command, State, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
+    KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
     ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
@@ -528,6 +529,56 @@ fn test_keywords_prompt_text() {
         KEYWORDS_PROMPT_TEXT,
         "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:"
     );
+}
+
+#[test]
+fn test_keywords_alert_texts() {
+    assert_eq!(
+        KEYWORDS_STALE_MESSAGE_ALERT,
+        "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht."
+    );
+    // Telegram limits callback alert texts to 200 characters
+    assert!(KEYWORDS_STALE_MESSAGE_ALERT.chars().count() <= 200);
+    assert!(KEYWORDS_INACTIVE_ALERT.chars().count() <= 200);
+}
+
+#[test]
+fn test_is_current_keyboard() {
+    assert!(is_current_keyboard(Some(42), 42));
+    assert!(!is_current_keyboard(Some(42), 41));
+    assert!(!is_current_keyboard(Some(42), 43));
+    // Without a known keyboard message no callback is accepted
+    assert!(!is_current_keyboard(None, 42));
+    assert!(!is_current_keyboard(None, 0));
+}
+
+#[test]
+fn test_keyword_callbacks_only_accepted_from_current_message() {
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        quality: Some(7),
+        ..Default::default()
+    };
+
+    // The quality message (id 10) is edited into the keyword selection
+    let state = state_after_quality(draft, &config_keywords(), Some(10));
+    assert!(is_current_keyboard(state.last_keyboard_msg_id(), 10));
+    assert!(!is_current_keyboard(state.last_keyboard_msg_id(), 9));
+
+    // Typing text re-sends the keyboard in a new message (id 11): the old one is stale
+    let State::Keywords {
+        draft, selected, ..
+    } = state
+    else {
+        panic!("expected State::Keywords");
+    };
+    let resent = State::Keywords {
+        draft,
+        selected,
+        last_keyboard_msg_id: Some(11),
+    };
+    assert!(is_current_keyboard(resent.last_keyboard_msg_id(), 11));
+    assert!(!is_current_keyboard(resent.last_keyboard_msg_id(), 10));
 }
 
 #[test]
