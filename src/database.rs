@@ -1,14 +1,20 @@
 //! SQLite database persistence layer for orgasm tracking entries.
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Error as SqlxError, Row, SqlitePool};
 use std::path::Path;
 use std::str::FromStr;
 use thiserror::Error;
 
 use crate::models::{
-    Entry, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution, KEYWORD_SEPARATOR,
+    Entry, KeywordStatItem, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution,
+    BEST_KEYWORD_MIN_COUNT, KEYWORD_SEPARATOR, TOP_KEYWORDS_STATS_LIMIT,
 };
+
+/// Round to one decimal place, as shown in the statistics.
+fn round_to_tenth(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -664,6 +670,9 @@ impl Database {
             });
         }
 
+        let (keyword_entry_count, top_keywords, best_quality_keyword) =
+            self.get_keyword_statistics(user_id, avg_quality).await?;
+
         let ts_rows = sqlx::query(
             r#"
             SELECT timestamp
@@ -835,6 +844,107 @@ impl Database {
             avg_days_between,
             most_active_weekday,
             time_of_day,
+            keyword_entry_count,
+            top_keywords,
+            best_quality_keyword,
         })
+    }
+
+    /// Keyword statistics for `user_id`, based on `entry_keywords JOIN entries`.
+    ///
+    /// Returns the number of the user's entries with at least one keyword, the
+    /// top keywords (by count, then average quality, then name) and the keyword
+    /// with the best average quality among those used at least
+    /// `BEST_KEYWORD_MIN_COUNT` times. All stored keywords count, including
+    /// ones no longer configured in `KEYWORDS`.
+    async fn get_keyword_statistics(
+        &self,
+        user_id: i64,
+        overall_avg_quality: Option<f64>,
+    ) -> Result<(i64, Vec<KeywordStatItem>, Option<KeywordStatItem>), DbError> {
+        let keyword_entry_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT CAST(COUNT(DISTINCT k.entry_id) AS INTEGER)
+            FROM entry_keywords k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE e.user_id = ?;
+            "#,
+        )
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        if keyword_entry_count == 0 {
+            return Ok((0, Vec::new(), None));
+        }
+
+        let to_item = |row: &SqliteRow| -> Result<KeywordStatItem, DbError> {
+            let name: String = row.try_get("name")?;
+            let count: i64 = row.try_get("cnt")?;
+            let avg_quality = row.try_get::<Option<f64>, _>("avg_q")?.map(round_to_tenth);
+            let quality_delta = match (avg_quality, overall_avg_quality) {
+                (Some(keyword_avg), Some(overall_avg)) => {
+                    Some(round_to_tenth(keyword_avg - overall_avg))
+                }
+                _ => None,
+            };
+            let share_percent = (count as f64 * 100.0 / keyword_entry_count as f64).round() as i64;
+
+            Ok(KeywordStatItem {
+                name,
+                count,
+                share_percent,
+                avg_quality,
+                quality_delta,
+            })
+        };
+
+        let top_rows = sqlx::query(
+            r#"
+            SELECT
+                k.keyword AS name,
+                CAST(COUNT(*) AS INTEGER) AS cnt,
+                AVG(e.quality) AS avg_q
+            FROM entry_keywords k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE e.user_id = ?
+            GROUP BY k.keyword
+            ORDER BY cnt DESC, avg_q DESC, k.keyword ASC
+            LIMIT ?;
+            "#,
+        )
+        .bind(user_id)
+        .bind(TOP_KEYWORDS_STATS_LIMIT)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let top_keywords = top_rows
+            .iter()
+            .map(to_item)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let best_row = sqlx::query(
+            r#"
+            SELECT
+                k.keyword AS name,
+                CAST(COUNT(*) AS INTEGER) AS cnt,
+                AVG(e.quality) AS avg_q
+            FROM entry_keywords k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE e.user_id = ?
+            GROUP BY k.keyword
+            HAVING COUNT(*) >= ? AND AVG(e.quality) IS NOT NULL
+            ORDER BY avg_q DESC, cnt DESC, k.keyword ASC
+            LIMIT 1;
+            "#,
+        )
+        .bind(user_id)
+        .bind(BEST_KEYWORD_MIN_COUNT)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let best_quality_keyword = best_row.as_ref().map(to_item).transpose()?;
+
+        Ok((keyword_entry_count, top_keywords, best_quality_keyword))
     }
 }

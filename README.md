@@ -21,6 +21,9 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
 - **📜 Verlauf, Historie & Löschen (`/liste` oder `/letzte`):**
   - Listet die letzten 10 Einträge des anfragenden Nutzers chronologisch sortiert mit allen Details auf.
   - **Interaktive Löschfunktion:** Über den Button `🗑️ Einträge löschen` können Einträge mit Checkboxen (`⬜` / `☑️`) markiert und nach einer Sicherheitsabfrage per Batch-Delete in einer einzigen Transaktion gelöscht werden.
+- **📈 Statistiken (`/statistik` oder `/stats`):**
+  - Einträge nach Zeitraum (7/30/365 Tage, laufendes Jahr, Vorjahr), Begleitung, Ø Qualität, Serien & Abstände, Zeit-Muster sowie Top Orte und Top Partner.
+  - **🏷️ Top Stichworte:** Die 5 häufigsten Stichworte mit Anzahl, Anteil an allen Einträgen mit Stichworten, Ø Qualität und Abweichung vom Gesamtschnitt (z.B. `+0.6`, `−0.5`, `±0.0`), dazu das Stichwort mit der besten Ø Qualität unter allen, die mindestens 3-mal verwendet wurden. Stichworte, die nicht mehr in `KEYWORDS` stehen, zählen weiterhin mit.
 - **🐳 DevOps & Container-Ready:**
   - Schlankes Multi-Stage `Dockerfile` basierend auf `rust:1-slim` und `debian:12-slim`.
   - Ausführung unter dediziertem Non-Root-Benutzer (`appuser:10001`).

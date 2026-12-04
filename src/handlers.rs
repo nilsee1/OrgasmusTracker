@@ -377,7 +377,9 @@ pub async fn handle_command(
                   - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele vordefinierte Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
                   - In jedem Schritt kannst du mit <b>✅ Fertigstellen</b> vorzeitig speichern oder mit <b>❌ Abbruch</b> abbrechen.\n\n\
                 • <code>/liste</code> (oder <code>/letzte</code>): Zeigt die letzten 10 protokollierten Einträge an.\n\
-                • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an.\n\
+                • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an, \
+                  darunter die <b>Top Stichworte</b> mit Häufigkeit, Anteil an allen Einträgen mit Stichworten, \
+                  Ø Qualität samt Abweichung vom Gesamtschnitt sowie das Stichwort mit der besten Qualität (ab 3 Einträgen).\n\
                 • <code>/export</code>: Sendet alle deine Daten als CSV-Datei direkt in diesen Chat.\n\
                 • <code>/abbrechen</code>: Bricht den aktuellen Dialog ab.\n\n\
                 🔒 <i>Alle Daten werden lokal in deiner sicheren SQLite-Datenbank gespeichert.</i>";

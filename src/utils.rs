@@ -341,7 +341,64 @@ pub fn format_statistics_text(stats: &StatsSummary, current_year: i32) -> String
         result.push_str(&partner_lines.join("\n"));
     }
 
+    if !stats.top_keywords.is_empty() {
+        let entries_label = if stats.keyword_entry_count == 1 {
+            "Eintrag"
+        } else {
+            "Einträge"
+        };
+        let mut keyword_lines = vec![format!(
+            "🏷️ <b>Top Stichworte</b> (<i>{} {} mit Stichworten</i>):",
+            stats.keyword_entry_count, entries_label
+        )];
+        for (i, item) in stats.top_keywords.iter().enumerate() {
+            let quality_str = match (item.avg_quality, item.quality_delta) {
+                (Some(q), Some(delta)) => {
+                    format!(" (⭐ {:.1}, {})", q, format_quality_delta(delta))
+                }
+                (Some(q), None) => format!(" (⭐ {:.1})", q),
+                (None, _) => String::new(),
+            };
+            keyword_lines.push(format!(
+                "• {}. <b>{}</b>: {}x · {} %{}",
+                i + 1,
+                html_escape::encode_text(&item.name),
+                item.count,
+                item.share_percent,
+                quality_str
+            ));
+        }
+
+        if let Some(best) = &stats.best_quality_keyword {
+            let details = match best.avg_quality {
+                Some(q) => format!("⭐ {:.1} bei {}x", q, best.count),
+                None => format!("{}x", best.count),
+            };
+            keyword_lines.push(format!(
+                "🏆 Beste Qualität: <b>{}</b> ({})",
+                html_escape::encode_text(&best.name),
+                details
+            ));
+        }
+
+        result.push_str("\n\n");
+        result.push_str(&keyword_lines.join("\n"));
+    }
+
     result
+}
+
+/// Format a quality difference to the overall average with an explicit sign,
+/// rounded to one decimal: "+0.6", "−0.5" (Unicode minus sign) or "±0.0".
+pub fn format_quality_delta(delta: f64) -> String {
+    let rounded = (delta * 10.0).round() / 10.0;
+    if rounded > 0.0 {
+        format!("+{:.1}", rounded)
+    } else if rounded < 0.0 {
+        format!("\u{2212}{:.1}", -rounded)
+    } else {
+        "±0.0".to_string()
+    }
 }
 
 /// Escape a single CSV field value according to RFC 4180 rules.
