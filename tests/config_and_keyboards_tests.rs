@@ -7,7 +7,7 @@ use orgasmus_tracker::models::{
 };
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use teloxide::types::InlineKeyboardButtonKind;
+use teloxide::types::{InlineKeyboardButtonKind, InlineKeyboardMarkup};
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
@@ -355,7 +355,8 @@ fn restore_env(key: &str, previous: Option<String>) {
 #[test]
 fn test_keyword_limit_constants() {
     assert_eq!(MAX_KEYWORDS, 10);
-    assert_eq!(MAX_KEYWORD_LENGTH, 32);
+    assert_eq!(MAX_KEYWORD_LENGTH, 20);
+    assert_eq!(KEYWORD_SHORT_LABEL_LENGTH, 12);
 }
 
 #[test]
@@ -477,9 +478,13 @@ fn numbered_keywords(count: usize) -> Vec<String> {
 fn test_keywords_keyboard_button_counts_and_layout() {
     for (count, expected_buttons) in [(0usize, 0usize), (3, 3), (10, 10), (12, 10)] {
         let keywords = numbered_keywords(count);
+        // "Stichwort 1" .. "Stichwort 12" are all short labels
+        assert!(keywords
+            .iter()
+            .all(|k| k.chars().count() <= KEYWORD_SHORT_LABEL_LENGTH));
         let kb = get_keywords_keyboard(&keywords, &BTreeSet::new());
 
-        // Keyword rows (2 per row) + "Weiter" row + finish/cancel row
+        // Short keyword rows (2 per row) + "Weiter" row + finish/cancel row
         let keyword_row_count = expected_buttons.div_ceil(2);
         assert_eq!(kb.inline_keyboard.len(), keyword_row_count + 2);
 
@@ -577,6 +582,148 @@ fn test_keywords_keyboard_callback_data_within_telegram_limit() {
         }
     }
 
-    // 10 keyword buttons in 5 rows, all selected
-    assert_eq!(kb.inline_keyboard[5][0].text, "➡️ Weiter (10)");
+    // Max-length keywords are long labels: 10 full-width rows, all selected
+    assert_eq!(
+        keyword_row_layout(&kb),
+        (0..MAX_KEYWORDS).map(|idx| vec![idx]).collect::<Vec<_>>()
+    );
+    assert_eq!(kb.inline_keyboard[10][0].text, "➡️ Weiter (10)");
+}
+
+/// Keyword indices per keyword row, read from the `KW_TOGGLE_<idx>` callback data.
+fn keyword_row_layout(kb: &InlineKeyboardMarkup) -> Vec<Vec<usize>> {
+    kb.inline_keyboard
+        .iter()
+        .filter_map(|row| {
+            let indices: Vec<usize> = row
+                .iter()
+                .filter_map(|btn| match &btn.kind {
+                    InlineKeyboardButtonKind::CallbackData(data) => {
+                        data.strip_prefix(KEYWORD_TOGGLE_PREFIX)?.parse().ok()
+                    }
+                    _ => None,
+                })
+                .collect();
+            (!indices.is_empty()).then_some(indices)
+        })
+        .collect()
+}
+
+/// Build the keyboard for `keywords` (none selected) and return its keyword row layout.
+fn layout_for(keywords: &[String]) -> Vec<Vec<usize>> {
+    let kb = get_keywords_keyboard(keywords, &BTreeSet::new());
+    let layout = keyword_row_layout(&kb);
+    // Keyword rows come first, followed by the "Weiter" row and the finish/cancel row
+    assert_eq!(kb.inline_keyboard.len(), layout.len() + 2);
+    assert_eq!(
+        kb.inline_keyboard[layout.len()][0].kind,
+        InlineKeyboardButtonKind::CallbackData(KEYWORDS_DONE.to_string())
+    );
+    layout
+}
+
+#[test]
+fn test_keywords_keyboard_mixed_short_and_long_layout() {
+    // short, long, short+short, long, trailing short
+    let keywords = strings(&[
+        "Kurz",
+        "Sehr langes Wort",
+        "Ruhig",
+        "Wild",
+        "Noch ein langes",
+        "Ende",
+    ]);
+    assert_eq!(
+        layout_for(&keywords),
+        vec![vec![0], vec![1], vec![2, 3], vec![4], vec![5]]
+    );
+
+    // Long first, then pairs of short keywords
+    let keywords = strings(&["Ganz langes Wort", "Eins", "Zwei", "Drei"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0], vec![1, 2], vec![3]]);
+
+    // Consecutive long keywords each get their own row
+    let keywords = strings(&["Erstes langes Wort", "Zweites langes Wort", "Kurz"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0], vec![1], vec![2]]);
+
+    // Three short keywords before a long one: the pair stays, the third sits alone
+    let keywords = strings(&["Eins", "Zwei", "Drei", "Ein langes Wort"]);
+    assert_eq!(layout_for(&keywords), vec![vec![0, 1], vec![2], vec![3]]);
+}
+
+#[test]
+fn test_keywords_keyboard_short_label_boundary_counts_characters() {
+    let short_ascii = "A".repeat(KEYWORD_SHORT_LABEL_LENGTH);
+    let long_ascii = "B".repeat(KEYWORD_SHORT_LABEL_LENGTH + 1);
+    // Multi-byte characters: 12 umlauts are 24 bytes but still a short label
+    let short_umlauts = "ä".repeat(KEYWORD_SHORT_LABEL_LENGTH);
+    let long_umlauts = "ö".repeat(KEYWORD_SHORT_LABEL_LENGTH + 1);
+
+    let keywords = vec![
+        short_ascii.clone(),
+        short_umlauts.clone(),
+        long_ascii.clone(),
+        long_umlauts.clone(),
+    ];
+    assert_eq!(layout_for(&keywords), vec![vec![0, 1], vec![2], vec![3]]);
+
+    let keywords = vec![short_umlauts, long_umlauts, short_ascii, long_ascii];
+    assert_eq!(
+        layout_for(&keywords),
+        vec![vec![0], vec![1], vec![2], vec![3]]
+    );
+}
+
+#[test]
+fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
+    let keywords = strings(&[
+        "Entspannt",
+        "Mit viel Vorspiel",
+        "Spontan",
+        "Intensiv",
+        "Morgens",
+        "Am Wochenende",
+        "Laut",
+        "Leise",
+        "Zärtlich",
+        "Draußen im Garten",
+        "Überzählig 1",
+        "Überzählig 2",
+    ]);
+    let selected: BTreeSet<usize> = [1, 4, 9, 11].into_iter().collect();
+    let kb = get_keywords_keyboard(&keywords, &selected);
+
+    // Only the first MAX_KEYWORDS keywords are shown
+    assert_eq!(
+        keyword_row_layout(&kb),
+        vec![
+            vec![0],
+            vec![1],
+            vec![2, 3],
+            vec![4],
+            vec![5],
+            vec![6, 7],
+            vec![8],
+            vec![9],
+        ]
+    );
+
+    // Labels and callback data still follow the config index
+    let buttons: Vec<_> = kb.inline_keyboard[..8].iter().flatten().collect();
+    assert_eq!(buttons.len(), MAX_KEYWORDS);
+    for (idx, btn) in buttons.iter().enumerate() {
+        let icon = if selected.contains(&idx) {
+            "☑️"
+        } else {
+            "⬜"
+        };
+        assert_eq!(btn.text, format!("{} {}", icon, keywords[idx]));
+        assert_eq!(
+            btn.kind,
+            InlineKeyboardButtonKind::CallbackData(format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx))
+        );
+    }
+
+    // Index 11 is not shown, so only 3 selections are counted
+    assert_eq!(kb.inline_keyboard[8][0].text, "➡️ Weiter (3)");
 }

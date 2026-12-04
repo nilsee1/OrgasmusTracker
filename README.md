@@ -115,7 +115,7 @@ KEYWORDS=Entspannt,Intensiv,Spontan,Romantisch,Morgens
 RUST_LOG=info
 ```
 
-**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 32 Zeichen lang sein. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
+**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 20 Zeichen lang sein. Stichworte mit bis zu 12 Zeichen stehen zu zweit in einer Button-Zeile, längere bekommen eine eigene Zeile. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
 
 ---
 

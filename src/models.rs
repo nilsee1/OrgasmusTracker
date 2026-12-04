@@ -15,7 +15,7 @@ pub const MAX_DESCRIPTION_LENGTH: usize = 300;
 pub const MAX_KEYWORDS: usize = 10;
 
 /// Maximum allowed length (in characters) of a single configured keyword.
-pub const MAX_KEYWORD_LENGTH: usize = 32;
+pub const MAX_KEYWORD_LENGTH: usize = 20;
 
 /// Separator used to store multiple selected keywords in a single database column.
 pub const KEYWORD_SEPARATOR: &str = ", ";
