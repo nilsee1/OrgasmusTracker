@@ -1,8 +1,8 @@
 //! Inline keyboard generators and callback constants for the bot.
 
+use crate::models::{Entry, MAX_KEYWORDS};
 use std::collections::BTreeSet;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
-use crate::models::Entry;
 
 pub const TYPE_SIMPLE: &str = "TYPE_SIMPLE";
 pub const TYPE_DETAILED: &str = "TYPE_DETAILED";
@@ -19,6 +19,10 @@ pub const PARTNER_PREFIX: &str = "PARTNER_IDX_";
 pub const PARTNER_MANUAL: &str = "PARTNER_MANUAL";
 
 pub const QUALITY_PREFIX: &str = "QUALITY_";
+
+/// Followed by the keyword's index in `Config::keywords` (never the keyword text).
+pub const KEYWORD_TOGGLE_PREFIX: &str = "KW_TOGGLE_";
+pub const KEYWORDS_DONE: &str = "KW_DONE";
 
 pub const ACTION_FINISH: &str = "ACTION_FINISH";
 pub const ACTION_CANCEL: &str = "ACTION_CANCEL";
@@ -131,6 +135,52 @@ pub fn get_quality_keyboard() -> InlineKeyboardMarkup {
     ];
 
     InlineKeyboardMarkup::new(vec![row1, row2, row3])
+}
+
+/// Build the multi-select keyword keyboard: up to `MAX_KEYWORDS` toggle buttons
+/// (2 per row, ☑️/⬜), a "Weiter" button and the finish/cancel row.
+pub fn get_keywords_keyboard(
+    keywords: &[String],
+    selected: &BTreeSet<usize>,
+) -> InlineKeyboardMarkup {
+    let capped = &keywords[..keywords.len().min(MAX_KEYWORDS)];
+
+    let buttons: Vec<InlineKeyboardButton> = capped
+        .iter()
+        .enumerate()
+        .map(|(idx, keyword)| {
+            let icon = if selected.contains(&idx) {
+                "☑️"
+            } else {
+                "⬜"
+            };
+            InlineKeyboardButton::callback(
+                format!("{} {}", icon, keyword),
+                format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx),
+            )
+        })
+        .collect();
+
+    let mut rows: Vec<Vec<InlineKeyboardButton>> =
+        buttons.chunks(2).map(|chunk| chunk.to_vec()).collect();
+
+    let selected_count = selected.iter().filter(|&&idx| idx < capped.len()).count();
+    let next_label = if selected_count > 0 {
+        format!("➡️ Weiter ({})", selected_count)
+    } else {
+        "➡️ Weiter".to_string()
+    };
+    rows.push(vec![InlineKeyboardButton::callback(
+        next_label,
+        KEYWORDS_DONE,
+    )]);
+
+    rows.push(vec![
+        InlineKeyboardButton::callback("✅ Fertigstellen", ACTION_FINISH),
+        InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL),
+    ]);
+
+    InlineKeyboardMarkup::new(rows)
 }
 
 pub fn get_description_keyboard() -> InlineKeyboardMarkup {

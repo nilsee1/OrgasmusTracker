@@ -1,15 +1,20 @@
+use std::collections::BTreeSet;
+
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
-    get_partner_name_prompt_text, prepare_location_step, prepare_partner_step,
-    resolve_suggestion_index, Command, State, TOP_SUGGESTIONS_LIMIT,
+    get_partner_name_prompt_text, parse_keyword_toggle_index, prepare_location_step,
+    prepare_partner_step, resolve_suggestion_index, selected_keywords, state_after_quality,
+    Command, State, KEYWORDS_PROMPT_TEXT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
-    ACTION_CANCEL, ACTION_FINISH, LOCATION_MANUAL, LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
+    ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
+    LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
 };
 use orgasmus_tracker::models::{
-    DraftEntry, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH,
+    DraftEntry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
+    MAX_PARTNER_NAME_LENGTH,
 };
 use orgasmus_tracker::utils::parse_german_datetime;
 use teloxide::types::InlineKeyboardButtonKind;
@@ -73,6 +78,13 @@ fn test_state_last_keyboard_msg_id() {
         last_keyboard_msg_id: Some(202),
     };
     assert_eq!(state_quality.last_keyboard_msg_id(), Some(202));
+
+    let state_keywords = State::Keywords {
+        draft: DraftEntry::default(),
+        selected: BTreeSet::from([1]),
+        last_keyboard_msg_id: Some(252),
+    };
+    assert_eq!(state_keywords.last_keyboard_msg_id(), Some(252));
 
     let state_desc = State::Description {
         draft: DraftEntry::default(),
@@ -194,19 +206,73 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
 
     // Populate 5 partners for User A and high-frequency partners for User B
     for _ in 0..4 {
-        db.add_entry(user_a, "detailed", "2026-10-01 10:00", Some("Mit anderer Person"), Some("Julia"), None, None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-01 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("Julia"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for _ in 0..3 {
-        db.add_entry(user_a, "detailed", "2026-10-02 10:00", Some("Mit anderer Person"), Some("Alex"), None, None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-02 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("Alex"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for _ in 0..2 {
-        db.add_entry(user_a, "detailed", "2026-10-03 10:00", Some("Mit anderer Person"), Some("Sam"), None, None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-03 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("Sam"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
-    db.add_entry(user_a, "detailed", "2026-10-04 10:00", Some("Mit anderer Person"), Some("Mika"), None, None, None, None).await.unwrap();
-    db.add_entry(user_a, "detailed", "2026-10-05 10:00", Some("Mit anderer Person"), Some("Lukas"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Mika"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Lukas"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     for _ in 0..10 {
-        db.add_entry(user_b, "detailed", "2026-10-06 10:00", Some("Mit anderer Person"), Some("SecretUserB"), None, None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_b,
+            entry_type: "detailed",
+            timestamp: "2026-10-06 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("SecretUserB"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
 
     let (suggestions_a, prompt_a, kb_a) = prepare_partner_step(&db, user_a).await.unwrap();
@@ -243,19 +309,73 @@ async fn test_prepare_location_step_dynamic_and_isolated() {
 
     // Populate 5 locations for User A and separate locations for User B
     for _ in 0..4 {
-        db.add_entry(user_a, "detailed", "2026-10-01 10:00", Some("Alleine"), None, Some("Zuhause"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-01 10:00",
+            company: Some("Alleine"),
+            location: Some("Zuhause"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for _ in 0..3 {
-        db.add_entry(user_a, "detailed", "2026-10-02 10:00", Some("Alleine"), None, Some("Hotel"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-02 10:00",
+            company: Some("Alleine"),
+            location: Some("Hotel"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for _ in 0..2 {
-        db.add_entry(user_a, "detailed", "2026-10-03 10:00", Some("Alleine"), None, Some("Strand"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-03 10:00",
+            company: Some("Alleine"),
+            location: Some("Strand"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
-    db.add_entry(user_a, "detailed", "2026-10-04 10:00", Some("Alleine"), None, Some("Auto"), None, None, None).await.unwrap();
-    db.add_entry(user_a, "detailed", "2026-10-05 10:00", Some("Alleine"), None, Some("Wald"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        company: Some("Alleine"),
+        location: Some("Auto"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        company: Some("Alleine"),
+        location: Some("Wald"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     for _ in 0..8 {
-        db.add_entry(user_b, "detailed", "2026-10-06 10:00", Some("Alleine"), None, Some("SecretLocB"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_b,
+            entry_type: "detailed",
+            timestamp: "2026-10-06 10:00",
+            company: Some("Alleine"),
+            location: Some("SecretLocB"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
 
     let (suggestions_a, prompt_a, kb_a) = prepare_location_step(&db, user_a).await.unwrap();
@@ -280,17 +400,16 @@ async fn test_dynamic_dialogue_state_transitions() {
     let (db, _tmp) = create_test_db().await;
     let user_id = 5005;
 
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2026-10-10 10:00",
-        Some("Mit anderer Person"),
-        Some("Julia"),
-        Some("Zuhause"),
-        Some(9),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2026-10-10 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Julia"),
+        location: Some("Zuhause"),
+        quality: Some(9),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
@@ -393,4 +512,178 @@ fn test_format_user_log_fields_and_identifier() {
         format_user_log_identifier(Some(&user_without_username), 87654321),
         "Max (ID: 87654321)"
     );
+}
+
+fn config_keywords() -> Vec<String> {
+    ["Entspannt", "Intensiv", "Spontan", "Romantisch"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+#[test]
+fn test_keywords_prompt_text() {
+    assert_eq!(
+        KEYWORDS_PROMPT_TEXT,
+        "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:"
+    );
+}
+
+#[test]
+fn test_parse_keyword_toggle_index() {
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_0", 4), Some(0));
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_3", 4), Some(3));
+
+    // Out of bounds, malformed, or foreign callback data
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_4", 4), None);
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_0", 0), None);
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_-1", 4), None);
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_abc", 4), None);
+    assert_eq!(parse_keyword_toggle_index("KW_TOGGLE_", 4), None);
+    assert_eq!(parse_keyword_toggle_index(KEYWORDS_DONE, 4), None);
+    assert_eq!(parse_keyword_toggle_index("LOC_IDX_0", 4), None);
+
+    // Indices beyond MAX_KEYWORDS are rejected even if more keywords were passed
+    let data = format!("{}{}", KEYWORD_TOGGLE_PREFIX, MAX_KEYWORDS);
+    assert_eq!(parse_keyword_toggle_index(&data, MAX_KEYWORDS + 5), None);
+}
+
+#[test]
+fn test_selected_keywords_in_config_order() {
+    let keywords = config_keywords();
+
+    assert!(selected_keywords(&keywords, &BTreeSet::new()).is_empty());
+    // Toggle order does not matter, config order is kept
+    let selected: BTreeSet<usize> = [3, 0, 2].into_iter().collect();
+    assert_eq!(
+        selected_keywords(&keywords, &selected),
+        vec!["Entspannt", "Spontan", "Romantisch"]
+    );
+    // Unknown indices are ignored
+    let stale: BTreeSet<usize> = [1, 99].into_iter().collect();
+    assert_eq!(selected_keywords(&keywords, &stale), vec!["Intensiv"]);
+}
+
+#[test]
+fn test_state_after_quality_with_and_without_keywords() {
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        quality: Some(9),
+        ..Default::default()
+    };
+
+    // Keywords configured -> keyword selection with empty selection
+    assert_eq!(
+        state_after_quality(draft.clone(), &config_keywords(), Some(42)),
+        State::Keywords {
+            draft: draft.clone(),
+            selected: BTreeSet::new(),
+            last_keyboard_msg_id: Some(42),
+        }
+    );
+
+    // No keywords configured -> step is skipped, straight to description
+    assert_eq!(
+        state_after_quality(draft.clone(), &[], Some(42)),
+        State::Description {
+            draft,
+            last_keyboard_msg_id: Some(42),
+        }
+    );
+}
+
+#[test]
+fn test_keyword_selection_flow() {
+    let keywords = config_keywords();
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        timestamp: Some("2026-10-20 18:00".to_string()),
+        quality: Some(8),
+        ..Default::default()
+    };
+
+    let State::Keywords {
+        mut draft,
+        mut selected,
+        ..
+    } = state_after_quality(draft, &keywords, Some(7))
+    else {
+        panic!("expected State::Keywords");
+    };
+
+    // Toggle "Romantisch", "Entspannt", "Intensiv", then deselect "Intensiv"
+    for data in ["KW_TOGGLE_3", "KW_TOGGLE_0", "KW_TOGGLE_1", "KW_TOGGLE_1"] {
+        let idx = parse_keyword_toggle_index(data, keywords.len()).unwrap();
+        if !selected.remove(&idx) {
+            selected.insert(idx);
+        }
+    }
+    assert_eq!(selected, BTreeSet::from([0, 3]));
+
+    // "Weiter" copies the selection into the draft in config order
+    draft.keywords = selected_keywords(&keywords, &selected);
+    assert_eq!(draft.keywords, vec!["Entspannt", "Romantisch"]);
+    assert_eq!(draft.quality, Some(8));
+}
+
+#[test]
+fn test_draft_entry_serde_round_trip_with_keywords() {
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        timestamp: Some("2026-10-20 18:00".to_string()),
+        company: Some("Alleine".to_string()),
+        partner_name: None,
+        location: Some("Zuhause".to_string()),
+        quality: Some(9),
+        keywords: vec!["Entspannt".to_string(), "Romantisch".to_string()],
+        description: Some("Schön".to_string()),
+    };
+
+    let json = serde_json::to_string(&draft).unwrap();
+    assert!(json.contains(r#""keywords":["Entspannt","Romantisch"]"#));
+    let restored: DraftEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, draft);
+
+    // Drafts serialized before keywords existed still deserialize
+    let legacy = r#"{"type":"detailed","timestamp":null,"company":null,"partner_name":null,"location":null,"quality":5,"description":null}"#;
+    let legacy_draft: DraftEntry = serde_json::from_str(legacy).unwrap();
+    assert!(legacy_draft.keywords.is_empty());
+    assert_eq!(legacy_draft.quality, Some(5));
+}
+
+#[test]
+fn test_state_keywords_serde_round_trip() {
+    let state = State::Keywords {
+        draft: DraftEntry {
+            r#type: "detailed".to_string(),
+            keywords: vec!["Spontan".to_string()],
+            ..Default::default()
+        },
+        selected: BTreeSet::from([0, 2]),
+        last_keyboard_msg_id: Some(99),
+    };
+
+    let json = serde_json::to_string(&state).unwrap();
+    let restored: State = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, state);
+}
+
+#[tokio::test]
+async fn test_add_entry_from_draft_keywords() {
+    let (db, _tmp) = create_test_db().await;
+    let draft_keywords = selected_keywords(&config_keywords(), &BTreeSet::from([1, 2]));
+
+    let id = db
+        .add_entry(NewEntry {
+            user_id: 6006,
+            entry_type: "detailed",
+            timestamp: "2026-10-20 18:00",
+            keywords: &draft_keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let entry = db.get_entry_by_id(id, 6006).await.unwrap().unwrap();
+    assert_eq!(entry.keywords.as_deref(), Some("Intensiv, Spontan"));
 }
