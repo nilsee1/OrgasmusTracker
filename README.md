@@ -60,6 +60,18 @@ Die SQLite-Tabelle wird beim Start automatisch initialisiert:
 
 Ein Index auf `(user_id, timestamp DESC, id DESC)` garantiert schnelle Abfragen für die Historie.
 
+### Stichwort-Tabelle (`entry_keywords`)
+
+Für die Stichwort-Statistiken wird jedes ausgewählte Stichwort zusätzlich als eigene Zeile gespeichert:
+
+| Spalte | Typ | Beschreibung |
+| :--- | :--- | :--- |
+| `entry_id` | `INTEGER NOT NULL` | Verweis auf `entries(id)` (`ON DELETE CASCADE`) |
+| `keyword` | `TEXT NOT NULL` | Das Stichwort |
+| `position` | `INTEGER NOT NULL` | Reihenfolge in der Auswahl (ab `0`) |
+
+Primärschlüssel ist `(entry_id, keyword)`, ein Index auf `keyword` beschleunigt die Auswertung. Neue Einträge schreiben die Stichworte in einer Transaktion in beide Tabellen; `entries.keywords` bleibt die Quelle für `/liste` und den CSV-Export, sodass ein Rollback auf v1.2.0 möglich bleibt. Beim Start werden Einträge mit gefüllter `keywords`-Spalte, aber ohne Zeilen in `entry_keywords` automatisch nachgetragen (idempotent).
+
 ---
 
 ## 🚀 Schnellstart & Einrichtung

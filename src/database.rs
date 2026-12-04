@@ -6,7 +6,9 @@ use std::path::Path;
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::models::{Entry, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution};
+use crate::models::{
+    Entry, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution, KEYWORD_SEPARATOR,
+};
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -21,6 +23,22 @@ pub enum DbError {
 
     #[error("I/O-Fehler beim Erstellen des Datenbankverzeichnisses: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// Keywords as stored in `entry_keywords`, in selection order: trimmed, blank
+/// items dropped and exact duplicates removed (the first occurrence wins).
+fn normalize_entry_keywords<'a>(keywords: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut result: Vec<&str> = Vec::new();
+    for keyword in keywords
+        .into_iter()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        if !result.contains(&keyword) {
+            result.push(keyword);
+        }
+    }
+    result
 }
 
 enum TopField {
@@ -64,8 +82,11 @@ impl Database {
             }
         }
 
+        // Enable foreign keys on every pooled connection (a PRAGMA executed
+        // through the pool only affects the one connection that runs it).
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path))?
-            .create_if_missing(true);
+            .create_if_missing(true)
+            .foreign_keys(true);
 
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -182,10 +203,94 @@ impl Database {
         .execute(&self.pool)
         .await?;
 
+        // Normalised keyword storage (one row per entry and keyword) for statistics
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS entry_keywords (
+                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                keyword  TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (entry_id, keyword)
+            );
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_entry_keywords_keyword
+            ON entry_keywords (keyword);
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        self.backfill_entry_keywords().await?;
+
+        Ok(())
+    }
+
+    /// Fill `entry_keywords` from `entries.keywords` for entries that have
+    /// keywords but no keyword rows yet (entries saved before v1.3.0, or while
+    /// running an older version after a rollback).
+    ///
+    /// Idempotent: entries that already have rows are skipped, and rows are
+    /// inserted with `INSERT OR IGNORE`.
+    async fn backfill_entry_keywords(&self) -> Result<(), DbError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT e.id AS id, e.keywords AS keywords
+            FROM entries e
+            WHERE e.keywords IS NOT NULL
+              AND TRIM(e.keywords) != ''
+              AND NOT EXISTS (SELECT 1 FROM entry_keywords k WHERE k.entry_id = e.id);
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        if rows.is_empty() {
+            return Ok(());
+        }
+
+        let mut tx = self.pool.begin().await?;
+        for row in &rows {
+            let entry_id: i64 = row.try_get("id")?;
+            let raw: String = row.try_get("keywords")?;
+            let keywords = normalize_entry_keywords(raw.split(KEYWORD_SEPARATOR));
+
+            for (position, keyword) in keywords.iter().enumerate() {
+                sqlx::query(
+                    r#"
+                    INSERT OR IGNORE INTO entry_keywords (entry_id, keyword, position)
+                    VALUES (?, ?, ?);
+                    "#,
+                )
+                .bind(entry_id)
+                .bind(*keyword)
+                .bind(position as i64)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+
+        log::info!(
+            "Stichwort-Tabelle für {} bestehende Einträge befüllt.",
+            rows.len()
+        );
         Ok(())
     }
 
     /// Insert a new orgasm tracking entry and return its generated ID.
+    ///
+    /// Keywords are written twice, in one transaction:
+    /// - joined with `KEYWORD_SEPARATOR` into `entries.keywords` (NULL if none),
+    ///   which stays the source for `/liste` and the CSV export and keeps a
+    ///   rollback to v1.2.0 (which only knows this column) safe;
+    /// - as one `entry_keywords` row per keyword (`position` = order in the
+    ///   selection), which is used for the keyword statistics.
     pub async fn add_entry(&self, entry: NewEntry<'_>) -> Result<i64, DbError> {
         if entry.entry_type != "simple" && entry.entry_type != "detailed" {
             return Err(DbError::InvalidType(entry.entry_type.to_string()));
@@ -207,6 +312,9 @@ impl Database {
         };
 
         let keywords = crate::utils::join_keywords(entry.keywords);
+        let keyword_rows = normalize_entry_keywords(entry.keywords.iter().map(String::as_str));
+
+        let mut tx = self.pool.begin().await?;
 
         let result = sqlx::query(
             r#"
@@ -224,10 +332,26 @@ impl Database {
         .bind(keywords)
         .bind(entry.description)
         .bind(created_at_val)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        let entry_id = result.last_insert_rowid();
 
-        Ok(result.last_insert_rowid())
+        for (position, keyword) in keyword_rows.iter().enumerate() {
+            sqlx::query(
+                r#"
+                INSERT INTO entry_keywords (entry_id, keyword, position)
+                VALUES (?, ?, ?);
+                "#,
+            )
+            .bind(entry_id)
+            .bind(*keyword)
+            .bind(position as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(entry_id)
     }
 
     /// Retrieve the most recent entries for a specific user.
@@ -271,7 +395,23 @@ impl Database {
     }
 
     /// Delete a single entry by its ID and user ID. Returns true if deleted.
+    ///
+    /// The entry's `entry_keywords` rows are deleted explicitly in the same
+    /// transaction instead of relying on the foreign key cascade alone.
     pub async fn delete_entry(&self, entry_id: i64, user_id: i64) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            r#"
+            DELETE FROM entry_keywords
+            WHERE entry_id IN (SELECT id FROM entries WHERE id = ? AND user_id = ?);
+            "#,
+        )
+        .bind(entry_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+
         let result = sqlx::query(
             r#"
             DELETE FROM entries
@@ -280,30 +420,49 @@ impl Database {
         )
         .bind(entry_id)
         .bind(user_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// Delete multiple entries belonging to user_id in a single query. Returns count of deleted entries.
+    /// Delete multiple entries belonging to user_id in a single transaction.
+    /// Returns count of deleted entries.
+    ///
+    /// The entries' `entry_keywords` rows are deleted explicitly in the same
+    /// transaction instead of relying on the foreign key cascade alone.
     pub async fn delete_entries(&self, entry_ids: &[i64], user_id: i64) -> Result<u64, DbError> {
         if entry_ids.is_empty() {
             return Ok(0);
         }
 
         let placeholders = entry_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-        let query_str = format!(
+        let keywords_query_str = format!(
+            "DELETE FROM entry_keywords WHERE entry_id IN \
+             (SELECT id FROM entries WHERE user_id = ? AND id IN ({}));",
+            placeholders
+        );
+        let entries_query_str = format!(
             "DELETE FROM entries WHERE user_id = ? AND id IN ({});",
             placeholders
         );
 
-        let mut query = sqlx::query(&query_str).bind(user_id);
-        for id in entry_ids {
-            query = query.bind(id);
-        }
+        let mut tx = self.pool.begin().await?;
 
-        let result = query.execute(&self.pool).await?;
+        let mut keywords_query = sqlx::query(&keywords_query_str).bind(user_id);
+        for id in entry_ids {
+            keywords_query = keywords_query.bind(id);
+        }
+        keywords_query.execute(&mut *tx).await?;
+
+        let mut entries_query = sqlx::query(&entries_query_str).bind(user_id);
+        for id in entry_ids {
+            entries_query = entries_query.bind(id);
+        }
+        let result = entries_query.execute(&mut *tx).await?;
+
+        tx.commit().await?;
         Ok(result.rows_affected())
     }
 
