@@ -1,11 +1,13 @@
-use orgasmus_tracker::config::{get_commit_sha, parse_keywords, resolve_commit_sha, Config};
+use orgasmus_tracker::config::{
+    get_commit_sha, parse_keywords, resolve_commit_sha, Config, ConfigError,
+};
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
     Entry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH,
     MAX_PARTNER_NAME_LENGTH,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use teloxide::types::{InlineKeyboardButtonKind, InlineKeyboardMarkup};
 
@@ -44,35 +46,105 @@ fn test_is_user_allowed() {
     assert!(!config.is_user_allowed(99999));
 }
 
+/// Variable lookup backed by a map, for `Config::from_lookup`.
+fn lookup_from(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let map: HashMap<String, String> = vars
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    move |key| map.get(key).cloned()
+}
+
 #[test]
-fn test_config_from_env_without_location_presets() {
-    let _guard = ENV_MUTEX.lock().unwrap();
-    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
-    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
-    let prev_presets = std::env::var("LOCATION_PRESETS").ok();
-
-    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN");
-    std::env::set_var("ALLOWED_USER_IDS", "111,222");
-    std::env::remove_var("LOCATION_PRESETS");
-
-    let cfg = Config::from_env().expect("Config should load without LOCATION_PRESETS");
+fn test_config_from_lookup_without_location_presets() {
+    let cfg = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("ALLOWED_USER_IDS", "111,222"),
+    ]))
+    .expect("Config should load without LOCATION_PRESETS");
     assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
     assert!(cfg.is_user_allowed(111));
     assert!(cfg.is_user_allowed(222));
 
-    // Restore original environment variables
-    match prev_token {
-        Some(v) => std::env::set_var("TELEGRAM_BOT_TOKEN", v),
-        None => std::env::remove_var("TELEGRAM_BOT_TOKEN"),
+    // The removed LOCATION_PRESETS variable is ignored if it is still set
+    let cfg_legacy = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("LOCATION_PRESETS", "Zuhause,Hotel"),
+    ]))
+    .expect("Config should load with a leftover LOCATION_PRESETS");
+    assert_eq!(cfg_legacy.bot_token, "123456:TEST_TOKEN");
+}
+
+#[test]
+fn test_config_from_lookup_requires_bot_token() {
+    for vars in [
+        vec![("ALLOWED_USER_IDS", "111")],
+        vec![("TELEGRAM_BOT_TOKEN", ""), ("ALLOWED_USER_IDS", "111")],
+        vec![("TELEGRAM_BOT_TOKEN", "   "), ("ALLOWED_USER_IDS", "111")],
+    ] {
+        let res = Config::from_lookup(lookup_from(&vars));
+        assert!(
+            matches!(res, Err(ConfigError::MissingBotToken)),
+            "{:?}",
+            vars
+        );
     }
-    match prev_allowed {
-        Some(v) => std::env::set_var("ALLOWED_USER_IDS", v),
-        None => std::env::remove_var("ALLOWED_USER_IDS"),
-    }
-    match prev_presets {
-        Some(v) => std::env::set_var("LOCATION_PRESETS", v),
-        None => std::env::remove_var("LOCATION_PRESETS"),
-    }
+}
+
+#[test]
+fn test_config_from_lookup_defaults() {
+    let cfg = Config::from_lookup(lookup_from(&[("TELEGRAM_BOT_TOKEN", "token")])).unwrap();
+    assert_eq!(cfg.bot_token, "token");
+    assert!(cfg.allowed_user_ids.is_empty());
+    assert_eq!(cfg.db_path, "/app/data/tracker.db");
+    assert_eq!(cfg.timezone, chrono_tz::Europe::Berlin);
+    assert!(cfg.keywords.is_empty());
+}
+
+#[test]
+fn test_config_from_lookup_trims_and_parses_values() {
+    let cfg = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "  123456:TEST_TOKEN \n"),
+        ("ALLOWED_USER_IDS", " 111 , abc, 222 "),
+        ("DB_PATH", "  ./data/tracker.db "),
+        ("TZ", " America/New_York "),
+    ]))
+    .unwrap();
+    assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
+    assert_eq!(cfg.allowed_user_ids.len(), 2);
+    assert!(cfg.is_user_allowed(111));
+    assert!(cfg.is_user_allowed(222));
+    assert_eq!(cfg.db_path, "./data/tracker.db");
+    assert_eq!(cfg.timezone, chrono_tz::America::New_York);
+
+    // An unknown time zone falls back to Europe/Berlin
+    let cfg_bad_tz = Config::from_lookup(lookup_from(&[
+        ("TELEGRAM_BOT_TOKEN", "token"),
+        ("TZ", "Mars/Olympus_Mons"),
+    ]))
+    .unwrap();
+    assert_eq!(cfg_bad_tz.timezone, chrono_tz::Europe::Berlin);
+}
+
+#[test]
+fn test_config_from_env_reads_process_environment() {
+    // `from_env` is a thin wrapper around `from_lookup`: only check that it
+    // reads the process environment. Variables that are set win over a
+    // local .env file, so this does not depend on one being present.
+    let _guard = ENV_MUTEX.lock().unwrap();
+    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
+    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
+
+    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:ENV_TOKEN");
+    std::env::set_var("ALLOWED_USER_IDS", "333");
+    let cfg = Config::from_env();
+
+    restore_env("TELEGRAM_BOT_TOKEN", prev_token);
+    restore_env("ALLOWED_USER_IDS", prev_allowed);
+
+    let cfg = cfg.expect("Config should load from the process environment");
+    assert_eq!(cfg.bot_token, "123456:ENV_TOKEN");
+    assert!(cfg.is_user_allowed(333));
 }
 
 #[test]
@@ -442,32 +514,43 @@ fn test_parse_keywords_skipped_items_do_not_count_towards_cap() {
 }
 
 #[test]
-fn test_config_from_env_keywords() {
-    let _guard = ENV_MUTEX.lock().unwrap();
-    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
-    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
-    let prev_keywords = std::env::var("KEYWORDS").ok();
+fn test_config_from_lookup_keywords() {
+    let base = [
+        ("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN"),
+        ("ALLOWED_USER_IDS", "111"),
+    ];
 
-    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN");
-    std::env::set_var("ALLOWED_USER_IDS", "111");
-
-    std::env::set_var("KEYWORDS", " Entspannt, intensiv ,ENTSPANNT,, Spontan");
-    let cfg = Config::from_env().expect("Config should load with KEYWORDS");
+    let with_keywords = [
+        base[0],
+        base[1],
+        ("KEYWORDS", " Entspannt, intensiv ,ENTSPANNT,, Spontan"),
+    ];
+    let cfg =
+        Config::from_lookup(lookup_from(&with_keywords)).expect("Config should load with KEYWORDS");
     assert_eq!(cfg.keywords, strings(&["Entspannt", "intensiv", "Spontan"]));
 
     // An empty KEYWORDS value is valid and yields no keywords
-    std::env::set_var("KEYWORDS", "");
-    let cfg_empty = Config::from_env().expect("Config should load with empty KEYWORDS");
+    let empty_keywords = [base[0], base[1], ("KEYWORDS", "")];
+    let cfg_empty = Config::from_lookup(lookup_from(&empty_keywords))
+        .expect("Config should load with empty KEYWORDS");
     assert!(cfg_empty.keywords.is_empty());
 
     // A missing KEYWORDS variable must not prevent the bot from starting
-    std::env::remove_var("KEYWORDS");
-    let cfg_missing = Config::from_env().expect("Config should load without KEYWORDS");
-    assert!(cfg_missing.keywords.len() <= MAX_KEYWORDS);
+    let cfg_missing =
+        Config::from_lookup(lookup_from(&base)).expect("Config should load without KEYWORDS");
+    assert!(cfg_missing.keywords.is_empty());
 
-    restore_env("TELEGRAM_BOT_TOKEN", prev_token);
-    restore_env("ALLOWED_USER_IDS", prev_allowed);
-    restore_env("KEYWORDS", prev_keywords);
+    // Too long keywords are skipped, at most MAX_KEYWORDS are kept
+    let too_long = "X".repeat(MAX_KEYWORD_LENGTH + 1);
+    let many = (1..=12)
+        .map(|i| format!("KW{}", i))
+        .chain(std::iter::once(too_long))
+        .collect::<Vec<_>>()
+        .join(",");
+    let many_keywords = [base[0], base[1], ("KEYWORDS", many.as_str())];
+    let cfg_many = Config::from_lookup(lookup_from(&many_keywords)).unwrap();
+    assert_eq!(cfg_many.keywords.len(), MAX_KEYWORDS);
+    assert_eq!(cfg_many.keywords[0], "KW1");
 }
 
 fn numbered_keywords(count: usize) -> Vec<String> {
