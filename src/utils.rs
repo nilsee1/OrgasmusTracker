@@ -64,9 +64,9 @@ pub fn join_keywords(keywords: &[String]) -> Option<String> {
 
 /// Format a German HTML confirmation summary of a saved detailed entry.
 ///
-/// The keywords line is shown if keywords were selected or `keywords_configured`
-/// is true (then as "Keine"); otherwise it is omitted.
-pub fn format_detailed_summary(draft: &DraftEntry, keywords_configured: bool) -> String {
+/// The keywords line is shown only if the keyword step was completed
+/// (`draft.keywords` is `Some`), as "Keine" if nothing was selected.
+pub fn format_detailed_summary(draft: &DraftEntry) -> String {
     let ts = draft.timestamp.as_deref().unwrap_or("");
     let formatted_ts = format_timestamp_display(ts);
 
@@ -104,13 +104,14 @@ pub fn format_detailed_summary(draft: &DraftEntry, keywords_configured: bool) ->
         lines.push("⭐ <b>Qualität:</b> <i>Keine Angabe</i>".to_string());
     }
 
-    match join_keywords(&draft.keywords) {
-        Some(keywords) => lines.push(format!(
-            "🏷️ <b>Stichworte:</b> {}",
-            html_escape::encode_text(&keywords)
-        )),
-        None if keywords_configured => lines.push("🏷️ <b>Stichworte:</b> <i>Keine</i>".to_string()),
-        None => {}
+    if let Some(keywords) = &draft.keywords {
+        match join_keywords(keywords) {
+            Some(joined) => lines.push(format!(
+                "🏷️ <b>Stichworte:</b> {}",
+                html_escape::encode_text(&joined)
+            )),
+            None => lines.push("🏷️ <b>Stichworte:</b> <i>Keine</i>".to_string()),
+        }
     }
 
     if let Some(desc) = &draft.description {

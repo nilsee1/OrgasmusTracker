@@ -238,6 +238,34 @@ pub fn selected_keywords(keywords: &[String], selected: &BTreeSet<usize>) -> Vec
         .collect()
 }
 
+/// Build the draft to persist when "✅ Fertigstellen" is pressed in `state`.
+///
+/// In `State::Keywords` the current selection counts as completing the keyword
+/// step (`Some`, possibly empty). Every other state keeps the draft's keywords
+/// as they are, so they stay `None` if the keyword step was never reached.
+pub fn draft_for_finish(state: State, keywords: &[String]) -> DraftEntry {
+    match state {
+        State::Keywords {
+            mut draft,
+            selected,
+            ..
+        } => {
+            draft.keywords = Some(selected_keywords(keywords, &selected));
+            draft
+        }
+        State::DateTime { draft, .. }
+        | State::Company { draft, .. }
+        | State::PartnerName { draft, .. }
+        | State::Location { draft, .. }
+        | State::Quality { draft, .. }
+        | State::Description { draft, .. } => draft,
+        State::Start | State::ChooseType { .. } => DraftEntry {
+            r#type: "detailed".to_string(),
+            ..Default::default()
+        },
+    }
+}
+
 /// Determine the step after the quality rating: the keyword selection if
 /// keywords are configured, otherwise directly the description step.
 pub fn state_after_quality(
@@ -480,7 +508,9 @@ async fn persist_entry_and_log(
         partner_name: draft.and_then(|d| d.partner_name.as_deref()),
         location: draft.and_then(|d| d.location.as_deref()),
         quality: draft.and_then(|d| d.quality),
-        keywords: draft.map(|d| d.keywords.as_slice()).unwrap_or_default(),
+        keywords: draft
+            .and_then(|d| d.keywords.as_deref())
+            .unwrap_or_default(),
         description: draft.and_then(|d| d.description.as_deref()),
         created_at: Some(&created_at),
     })
@@ -504,7 +534,7 @@ async fn persist_draft_and_send_summary(
 ) -> HandlerResult {
     persist_entry_and_log(db, config, user, user_id, "detailed", Some(draft)).await?;
 
-    let summary = format_detailed_summary(draft, !config.keywords.is_empty());
+    let summary = format_detailed_summary(draft);
     bot.send_message(chat_id, summary)
         .parse_mode(ParseMode::Html)
         .await?;
@@ -839,26 +869,7 @@ pub async fn handle_callback_query(
     if data == ACTION_FINISH {
         bot.answer_callback_query(q.id.clone()).await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let draft = match current_state {
-            State::Keywords {
-                mut draft,
-                selected,
-                ..
-            } => {
-                draft.keywords = selected_keywords(&config.keywords, &selected);
-                draft
-            }
-            State::DateTime { draft, .. }
-            | State::Company { draft, .. }
-            | State::PartnerName { draft, .. }
-            | State::Location { draft, .. }
-            | State::Quality { draft, .. }
-            | State::Description { draft, .. } => draft,
-            _ => DraftEntry {
-                r#type: "detailed".to_string(),
-                ..Default::default()
-            },
-        };
+        let draft = draft_for_finish(current_state, &config.keywords);
 
         persist_entry_and_log(
             &db,
@@ -870,7 +881,7 @@ pub async fn handle_callback_query(
         )
         .await?;
 
-        let summary = format_detailed_summary(&draft, !config.keywords.is_empty());
+        let summary = format_detailed_summary(&draft);
         dialogue.exit().await?;
         bot.edit_message_text(chat_id, message_id, summary)
             .parse_mode(ParseMode::Html)
@@ -1222,7 +1233,7 @@ pub async fn handle_callback_query(
         };
 
         bot.answer_callback_query(q.id.clone()).await?;
-        draft.keywords = selected_keywords(&config.keywords, &selected);
+        draft.keywords = Some(selected_keywords(&config.keywords, &selected));
 
         return edit_to_description_step(&bot, chat_id, message_id, &dialogue, draft).await;
     }

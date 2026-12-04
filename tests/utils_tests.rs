@@ -48,11 +48,11 @@ fn test_format_detailed_summary() {
         partner_name: Some("Julia".to_string()),
         location: Some("Nils".to_string()),
         quality: Some(10),
-        keywords: Vec::new(),
+        keywords: None,
         description: Some("Wunderbar!".to_string()),
     };
 
-    let summary = format_detailed_summary(&draft, false);
+    let summary = format_detailed_summary(&draft);
     assert!(summary.contains("Ausführlicher Orgasmus erfolgreich gespeichert!"));
     assert!(summary.contains("19.10.2026 um 18:30 Uhr"));
     assert!(summary.contains("Mit anderer Person (Julia)"));
@@ -70,11 +70,11 @@ fn test_format_detailed_summary_alone() {
         partner_name: None,
         location: None,
         quality: Some(8),
-        keywords: Vec::new(),
+        keywords: None,
         description: None,
     };
 
-    let summary = format_detailed_summary(&draft, false);
+    let summary = format_detailed_summary(&draft);
     assert!(summary.contains("Begleitung:</b> Alleine"));
     assert!(!summary.contains("Ort:"));
     assert!(summary.contains("8/10"));
@@ -351,13 +351,14 @@ fn test_format_statistics_text_omits_empty_top_sections() {
     assert!(!text.contains("💖 <b>Top Partner:</b>"));
 }
 
-fn keyword_draft(keywords: &[&str]) -> DraftEntry {
+/// Draft with the given keyword step result (`None` = step never completed).
+fn keyword_draft(keywords: Option<&[&str]>) -> DraftEntry {
     DraftEntry {
         r#type: "detailed".to_string(),
         timestamp: Some("2026-10-19 18:30".to_string()),
         company: Some("Alleine".to_string()),
         quality: Some(7),
-        keywords: keywords.iter().map(|k| k.to_string()).collect(),
+        keywords: keywords.map(|list| list.iter().map(|k| k.to_string()).collect()),
         description: Some("Notiz".to_string()),
         ..Default::default()
     }
@@ -399,37 +400,37 @@ fn test_join_keywords() {
 
 #[test]
 fn test_format_detailed_summary_with_keywords() {
-    let summary = format_detailed_summary(&keyword_draft(&["Entspannt", "Intensiv"]), true);
-    assert!(summary.contains("🏷️ <b>Stichworte:</b> Entspannt, Intensiv"));
+    let summary = format_detailed_summary(&keyword_draft(Some(&["Entspannt", "Intensiv"])));
+    assert!(summary.contains("🏷️ <b>Stichworte:</b> Entspannt, Intensiv\n"));
 
     // Keywords line sits between quality and description
     let quality_pos = summary.find("⭐ <b>Qualität:</b> 7/10").unwrap();
     let keywords_pos = summary.find("🏷️ <b>Stichworte:</b>").unwrap();
     let description_pos = summary.find("📝 <b>Beschreibung:</b>").unwrap();
     assert!(quality_pos < keywords_pos && keywords_pos < description_pos);
-
-    // Selected keywords are shown even if the flag says none are configured
-    let summary_unflagged =
-        format_detailed_summary(&keyword_draft(&["Entspannt", "Intensiv"]), false);
-    assert!(summary_unflagged.contains("🏷️ <b>Stichworte:</b> Entspannt, Intensiv"));
 }
 
 #[test]
-fn test_format_detailed_summary_keywords_configured_but_none_selected() {
-    let summary = format_detailed_summary(&keyword_draft(&[]), true);
-    assert!(summary.contains("🏷️ <b>Stichworte:</b> <i>Keine</i>"));
+fn test_format_detailed_summary_keyword_step_completed_without_selection() {
+    let summary = format_detailed_summary(&keyword_draft(Some(&[])));
+    assert!(summary.contains("⭐ <b>Qualität:</b> 7/10\n🏷️ <b>Stichworte:</b> <i>Keine</i>\n"));
+
+    // A selection of blank items is stored as NULL, so it reads as "Keine" too
+    let blank = format_detailed_summary(&keyword_draft(Some(&["  "])));
+    assert!(blank.contains("🏷️ <b>Stichworte:</b> <i>Keine</i>"));
 }
 
 #[test]
-fn test_format_detailed_summary_omits_keywords_when_not_configured() {
-    let summary = format_detailed_summary(&keyword_draft(&[]), false);
+fn test_format_detailed_summary_omits_keywords_when_step_not_reached() {
+    let summary = format_detailed_summary(&keyword_draft(None));
     assert!(!summary.contains("Stichworte"));
     assert!(!summary.contains("🏷️"));
+    assert!(summary.contains("⭐ <b>Qualität:</b> 7/10\n📝 <b>Beschreibung:</b> Notiz"));
 }
 
 #[test]
 fn test_format_detailed_summary_keywords_html_escaping() {
-    let summary = format_detailed_summary(&keyword_draft(&["<b>&", "Ruhig"]), true);
+    let summary = format_detailed_summary(&keyword_draft(Some(&["<b>&", "Ruhig"])));
     assert!(summary.contains("🏷️ <b>Stichworte:</b> &lt;b&gt;&amp;, Ruhig"));
     assert!(!summary.contains("<b>&"));
 }

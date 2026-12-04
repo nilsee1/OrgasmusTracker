@@ -62,8 +62,11 @@ pub struct DraftEntry {
     pub partner_name: Option<String>,
     pub location: Option<String>,
     pub quality: Option<i64>,
+    /// Keyword step result: `None` if the step was never completed (skipped,
+    /// not configured, or finished early), `Some(vec![])` if it was completed
+    /// without a selection, `Some(list)` for the selected keywords.
     #[serde(default)]
-    pub keywords: Vec<String>,
+    pub keywords: Option<Vec<String>>,
     pub description: Option<String>,
 }
 
