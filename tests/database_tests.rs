@@ -627,7 +627,10 @@ async fn test_statistics_streaks() {
     .await
     .unwrap();
 
-    let stats2 = db.get_statistics_at(user_active_yesterday, now).await.unwrap();
+    let stats2 = db
+        .get_statistics_at(user_active_yesterday, now)
+        .await
+        .unwrap();
     assert_eq!(stats2.current_streak_days, 2);
     assert_eq!(stats2.longest_streak_days, 2);
     assert_eq!(stats2.days_since_last, Some(1)); // Yesterday
@@ -1621,7 +1624,10 @@ async fn test_non_destructive_migration_preserves_existing_records_and_creates_i
     assert_eq!(all[2].location.as_deref(), Some("Hotel"));
 
     // Suggestions work immediately on preserved records
-    assert_eq!(db.get_top_locations(42, 4).await.unwrap(), vec!["Zuhause", "Hotel"]);
+    assert_eq!(
+        db.get_top_locations(42, 4).await.unwrap(),
+        vec!["Zuhause", "Hotel"]
+    );
     assert_eq!(db.get_top_partners(42, 4).await.unwrap(), vec!["Anna"]);
 
     // Verify new indices were created non-destructively

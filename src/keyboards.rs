@@ -35,15 +35,24 @@ pub const LIST_DELETE_CANCEL: &str = "LIST_DEL_CANCEL";
 
 pub fn get_choose_type_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback("⚡ Einfach (Jetzt)", TYPE_SIMPLE)],
-        vec![InlineKeyboardButton::callback("📝 Ausführlich", TYPE_DETAILED)],
+        vec![InlineKeyboardButton::callback(
+            "⚡ Einfach (Jetzt)",
+            TYPE_SIMPLE,
+        )],
+        vec![InlineKeyboardButton::callback(
+            "📝 Ausführlich",
+            TYPE_DETAILED,
+        )],
         vec![InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL)],
     ])
 }
 
 pub fn get_datetime_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback("🕒 Jetzt (Aktuelle Zeit)", TIME_NOW)],
+        vec![InlineKeyboardButton::callback(
+            "🕒 Jetzt (Aktuelle Zeit)",
+            TIME_NOW,
+        )],
         vec![
             InlineKeyboardButton::callback("✅ Fertigstellen", ACTION_FINISH),
             InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL),
@@ -122,11 +131,15 @@ pub fn get_location_keyboard(locations: &[String]) -> InlineKeyboardMarkup {
 
 pub fn get_quality_keyboard() -> InlineKeyboardMarkup {
     let row1 = (1..=5)
-        .map(|i| InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i)))
+        .map(|i| {
+            InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i))
+        })
         .collect::<Vec<_>>();
 
     let row2 = (6..=10)
-        .map(|i| InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i)))
+        .map(|i| {
+            InlineKeyboardButton::callback(format!("⭐ {}", i), format!("{}{}", QUALITY_PREFIX, i))
+        })
         .collect::<Vec<_>>();
 
     let row3 = vec![
@@ -213,10 +226,8 @@ pub fn get_liste_delete_select_keyboard(
         ));
     }
 
-    let mut rows: Vec<Vec<InlineKeyboardButton>> = buttons
-        .chunks(5)
-        .map(|chunk| chunk.to_vec())
-        .collect();
+    let mut rows: Vec<Vec<InlineKeyboardButton>> =
+        buttons.chunks(5).map(|chunk| chunk.to_vec()).collect();
 
     if !selected_ids.is_empty() {
         rows.push(vec![InlineKeyboardButton::callback(
@@ -245,4 +256,3 @@ pub fn get_liste_delete_confirm_keyboard() -> InlineKeyboardMarkup {
         ],
     ])
 }
-

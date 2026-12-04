@@ -142,11 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .branch(callback_handler);
 
     Dispatcher::builder(bot, handler)
-        .dependencies(dptree::deps![
-            InMemStorage::<State>::new(),
-            config,
-            db
-        ])
+        .dependencies(dptree::deps![InMemStorage::<State>::new(), config, db])
         .enable_ctrlc_handler()
         .build()
         .dispatch()

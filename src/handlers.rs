@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use chrono::{Datelike, TimeZone};
 use teloxide::prelude::*;
-use teloxide::types::{
-    CallbackQuery, InlineKeyboardMarkup, InputFile, MessageId, ParseMode,
-};
+use teloxide::types::{CallbackQuery, InlineKeyboardMarkup, InputFile, MessageId, ParseMode};
 use teloxide::utils::command::BotCommands;
 
 use crate::config::Config;
@@ -18,8 +16,8 @@ use crate::models::{
     MAX_PARTNER_NAME_LENGTH,
 };
 use crate::utils::{
-    format_detailed_summary, format_entries_list_text, format_statistics_text,
-    generate_csv_export, parse_german_datetime,
+    format_detailed_summary, format_entries_list_text, format_statistics_text, generate_csv_export,
+    parse_german_datetime,
 };
 
 #[derive(BotCommands, Clone, Debug, PartialEq, Eq)]
@@ -82,14 +80,37 @@ pub enum State {
 impl State {
     pub fn last_keyboard_msg_id(&self) -> Option<i32> {
         match self {
-            State::ChooseType { last_keyboard_msg_id }
-            | State::DateTime { last_keyboard_msg_id, .. }
-            | State::Company { last_keyboard_msg_id, .. }
-            | State::PartnerName { last_keyboard_msg_id, .. }
-            | State::Location { last_keyboard_msg_id, .. }
-            | State::Quality { last_keyboard_msg_id, .. }
-            | State::Keywords { last_keyboard_msg_id, .. }
-            | State::Description { last_keyboard_msg_id, .. } => *last_keyboard_msg_id,
+            State::ChooseType {
+                last_keyboard_msg_id,
+            }
+            | State::DateTime {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::Company {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::PartnerName {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::Location {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::Quality {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::Keywords {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::Description {
+                last_keyboard_msg_id,
+                ..
+            } => *last_keyboard_msg_id,
             State::Start => None,
         }
     }
@@ -102,11 +123,7 @@ pub type MyDialogue = teloxide::dispatching::dialogue::Dialogue<
 pub type HandlerResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Helper to clear the previous inline keyboard from the chat if known.
-pub async fn clear_previous_keyboard(
-    bot: &Bot,
-    chat_id: ChatId,
-    msg_id: Option<i32>,
-) {
+pub async fn clear_previous_keyboard(bot: &Bot, chat_id: ChatId, msg_id: Option<i32>) {
     if let Some(mid) = msg_id {
         let _ = bot
             .edit_message_reply_markup(chat_id, MessageId(mid))
@@ -538,7 +555,11 @@ pub async fn handle_datetime_message(
         Some(local_dt) => local_dt,
         None => {
             // In case of daylight savings transition ambiguity, fallback to earliest
-            config.timezone.from_local_datetime(&dt).earliest().unwrap_or(now)
+            config
+                .timezone
+                .from_local_datetime(&dt)
+                .earliest()
+                .unwrap_or(now)
         }
     };
 
@@ -839,8 +860,15 @@ pub async fn handle_callback_query(
             },
         };
 
-        persist_entry_and_log(&db, &config, Some(&q.from), user_id, "detailed", Some(&draft))
-            .await?;
+        persist_entry_and_log(
+            &db,
+            &config,
+            Some(&q.from),
+            user_id,
+            "detailed",
+            Some(&draft),
+        )
+        .await?;
 
         let summary = format_detailed_summary(&draft, !config.keywords.is_empty());
         dialogue.exit().await?;
@@ -981,9 +1009,7 @@ pub async fn handle_callback_query(
         let current_state = dialogue.get().await?.unwrap_or_default();
         let (mut draft, suggestions) = match current_state {
             State::Location {
-                draft,
-                suggestions,
-                ..
+                draft, suggestions, ..
             } => (draft, suggestions),
             _ => (
                 DraftEntry {
@@ -1080,9 +1106,7 @@ pub async fn handle_callback_query(
         let current_state = dialogue.get().await?.unwrap_or_default();
         let (mut draft, suggestions) = match current_state {
             State::PartnerName {
-                draft,
-                suggestions,
-                ..
+                draft, suggestions, ..
             } => (draft, suggestions),
             _ => (
                 DraftEntry {
@@ -1097,13 +1121,7 @@ pub async fn handle_callback_query(
         if let Some(partner_name) = resolve_suggestion_index(data, PARTNER_PREFIX, &suggestions) {
             draft.partner_name = Some(partner_name);
             return edit_to_location_step(
-                &bot,
-                chat_id,
-                message_id,
-                &dialogue,
-                &db,
-                user_id,
-                draft,
+                &bot, chat_id, message_id, &dialogue, &db, user_id, draft,
             )
             .await;
         } else {
@@ -1113,9 +1131,9 @@ pub async fn handle_callback_query(
     }
 
     // 12. Quality Rating
-    if data.starts_with(QUALITY_PREFIX) {
+    if let Some(quality_str) = data.strip_prefix(QUALITY_PREFIX) {
         bot.answer_callback_query(q.id.clone()).await?;
-        if let Ok(quality_val) = data[QUALITY_PREFIX.len()..].parse::<i64>() {
+        if let Ok(quality_val) = quality_str.parse::<i64>() {
             let current_state = dialogue.get().await?.unwrap_or_default();
             let mut draft = match current_state {
                 State::Quality { draft, .. } => draft,
@@ -1216,13 +1234,9 @@ pub async fn handle_callback_query(
         bot.answer_callback_query(q.id.clone()).await?;
         let entries = db.get_last_entries(user_id, 10).await?;
         if entries.is_empty() {
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                format_entries_list_text(&[]),
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
+            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
+                .parse_mode(ParseMode::Html)
+                .await?;
             return Ok(());
         }
 
@@ -1239,8 +1253,7 @@ pub async fn handle_callback_query(
         return Ok(());
     }
 
-    if data.starts_with(LIST_TOGGLE_PREFIX) {
-        let entry_id_str = &data[LIST_TOGGLE_PREFIX.len()..];
+    if let Some(entry_id_str) = data.strip_prefix(LIST_TOGGLE_PREFIX) {
         if let Ok(entry_id) = entry_id_str.parse::<i64>() {
             bot.answer_callback_query(q.id.clone()).await?;
             let entries = db.get_last_entries(user_id, 10).await?;
@@ -1251,9 +1264,12 @@ pub async fn handle_callback_query(
                 for row in &markup.inline_keyboard {
                     for btn in row {
                         if btn.text.starts_with("☑️") {
-                            if let teloxide::types::InlineKeyboardButtonKind::CallbackData(ref callback) = btn.kind {
-                                if callback.starts_with(LIST_TOGGLE_PREFIX) {
-                                    if let Ok(id) = callback[LIST_TOGGLE_PREFIX.len()..].parse::<i64>() {
+                            if let teloxide::types::InlineKeyboardButtonKind::CallbackData(
+                                ref callback,
+                            ) = btn.kind
+                            {
+                                if let Some(id_str) = callback.strip_prefix(LIST_TOGGLE_PREFIX) {
+                                    if let Ok(id) = id_str.parse::<i64>() {
                                         selected.insert(id);
                                     }
                                 }
@@ -1288,9 +1304,12 @@ pub async fn handle_callback_query(
             for row in &markup.inline_keyboard {
                 for btn in row {
                     if btn.text.starts_with("☑️") {
-                        if let teloxide::types::InlineKeyboardButtonKind::CallbackData(ref callback) = btn.kind {
-                            if callback.starts_with(LIST_TOGGLE_PREFIX) {
-                                if let Ok(id) = callback[LIST_TOGGLE_PREFIX.len()..].parse::<i64>() {
+                        if let teloxide::types::InlineKeyboardButtonKind::CallbackData(
+                            ref callback,
+                        ) = btn.kind
+                        {
+                            if let Some(id_str) = callback.strip_prefix(LIST_TOGGLE_PREFIX) {
+                                if let Ok(id) = id_str.parse::<i64>() {
                                     selected.insert(id);
                                 }
                             }
@@ -1309,17 +1328,16 @@ pub async fn handle_callback_query(
         }
 
         bot.answer_callback_query(q.id.clone()).await?;
-        let to_delete: Vec<&Entry> = entries.iter().filter(|e| selected.contains(&e.id)).collect();
+        let to_delete: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| selected.contains(&e.id))
+            .collect();
 
         if to_delete.is_empty() {
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                format_entries_list_text(&entries),
-            )
-            .parse_mode(ParseMode::Html)
-            .reply_markup(get_liste_main_keyboard())
-            .await?;
+            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
+                .parse_mode(ParseMode::Html)
+                .reply_markup(get_liste_main_keyboard())
+                .await?;
             return Ok(());
         }
 
@@ -1377,13 +1395,9 @@ pub async fn handle_callback_query(
 
         let remaining_entries = db.get_last_entries(user_id, 10).await?;
         if remaining_entries.is_empty() {
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                format_entries_list_text(&[]),
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
+            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
+                .parse_mode(ParseMode::Html)
+                .await?;
         } else {
             let new_text = format!(
                 "✅ <b>{} Eintrag/Einträge erfolgreich gelöscht.</b>\n\n{}",
@@ -1402,22 +1416,14 @@ pub async fn handle_callback_query(
         bot.answer_callback_query(q.id.clone()).await?;
         let entries = db.get_last_entries(user_id, 10).await?;
         if entries.is_empty() {
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                format_entries_list_text(&[]),
-            )
-            .parse_mode(ParseMode::Html)
-            .await?;
+            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
+                .parse_mode(ParseMode::Html)
+                .await?;
         } else {
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                format_entries_list_text(&entries),
-            )
-            .parse_mode(ParseMode::Html)
-            .reply_markup(get_liste_main_keyboard())
-            .await?;
+            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
+                .parse_mode(ParseMode::Html)
+                .reply_markup(get_liste_main_keyboard())
+                .await?;
         }
         return Ok(());
     }
@@ -1425,4 +1431,3 @@ pub async fn handle_callback_query(
     bot.answer_callback_query(q.id).await?;
     Ok(())
 }
-

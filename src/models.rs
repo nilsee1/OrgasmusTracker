@@ -106,5 +106,3 @@ pub struct StatsSummary {
     pub most_active_weekday: Option<(String, i64)>,
     pub time_of_day: TimeOfDayDistribution,
 }
-
-

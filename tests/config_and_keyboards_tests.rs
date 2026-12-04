@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-use std::sync::Mutex;
 use orgasmus_tracker::config::{get_commit_sha, parse_keywords, resolve_commit_sha, Config};
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
 use orgasmus_tracker::keyboards::*;
@@ -7,6 +5,8 @@ use orgasmus_tracker::models::{
     Entry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH,
     MAX_PARTNER_NAME_LENGTH,
 };
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use teloxide::types::InlineKeyboardButtonKind;
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
@@ -110,10 +110,7 @@ fn test_keyboards_structure() {
     // Choose type keyboard
     let choose_kb = get_choose_type_keyboard();
     assert_eq!(choose_kb.inline_keyboard.len(), 3);
-    assert_eq!(
-        choose_kb.inline_keyboard[0][0].text,
-        "⚡ Einfach (Jetzt)"
-    );
+    assert_eq!(choose_kb.inline_keyboard[0][0].text, "⚡ Einfach (Jetzt)");
 
     // DateTime keyboard
     let dt_kb = get_datetime_keyboard();
@@ -128,7 +125,10 @@ fn test_keyboards_structure() {
     let location_kb_empty = get_location_keyboard(&[]);
     assert_eq!(location_kb_empty.inline_keyboard.len(), 1);
     assert_eq!(location_kb_empty.inline_keyboard[0].len(), 2);
-    assert_eq!(location_kb_empty.inline_keyboard[0][0].text, "✅ Fertigstellen");
+    assert_eq!(
+        location_kb_empty.inline_keyboard[0][0].text,
+        "✅ Fertigstellen"
+    );
     assert_eq!(location_kb_empty.inline_keyboard[0][1].text, "❌ Abbruch");
 
     // Location keyboard - 1..=4 items (plus manual entry + finish/cancel)
@@ -176,7 +176,10 @@ fn test_keyboards_structure() {
     let partner_kb_empty = get_partner_name_keyboard(&[]);
     assert_eq!(partner_kb_empty.inline_keyboard.len(), 1);
     assert_eq!(partner_kb_empty.inline_keyboard[0].len(), 2);
-    assert_eq!(partner_kb_empty.inline_keyboard[0][0].text, "✅ Fertigstellen");
+    assert_eq!(
+        partner_kb_empty.inline_keyboard[0][0].text,
+        "✅ Fertigstellen"
+    );
     assert_eq!(partner_kb_empty.inline_keyboard[0][1].text, "❌ Abbruch");
 
     // Partner keyboard - 1..=4 items (plus manual entry + finish/cancel)
@@ -266,8 +269,12 @@ fn test_keyboards_structure() {
     let select_kb_selected = get_liste_delete_select_keyboard(&entries, &selected);
     // 2 entries in row 1, 1 confirm row, 1 cancel row -> 3 rows
     assert_eq!(select_kb_selected.inline_keyboard.len(), 3);
-    assert!(select_kb_selected.inline_keyboard[0][0].text.contains("☑️ 1"));
-    assert!(select_kb_selected.inline_keyboard[1][0].text.contains("🗑️ Auswahl löschen (1)"));
+    assert!(select_kb_selected.inline_keyboard[0][0]
+        .text
+        .contains("☑️ 1"));
+    assert!(select_kb_selected.inline_keyboard[1][0]
+        .text
+        .contains("🗑️ Auswahl löschen (1)"));
 
     // Confirm dialog keyboard
     let confirm_kb = get_liste_delete_confirm_keyboard();
@@ -284,10 +291,7 @@ fn test_resolve_commit_sha_precedence_and_fallbacks() {
     );
 
     // Compile-time SHA used when runtime env is unset or placeholder
-    assert_eq!(
-        resolve_commit_sha(Some("abc1234"), None, None),
-        "abc1234"
-    );
+    assert_eq!(resolve_commit_sha(Some("abc1234"), None, None), "abc1234");
     assert_eq!(
         resolve_commit_sha(Some("abc1234"), Some("unknown"), None),
         "abc1234"

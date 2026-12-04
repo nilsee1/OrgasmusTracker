@@ -1,9 +1,9 @@
 //! SQLite database persistence layer for orgasm tracking entries.
 
-use std::path::Path;
-use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Error as SqlxError, Row, SqlitePool};
+use std::path::Path;
+use std::str::FromStr;
 use thiserror::Error;
 
 use crate::models::{Entry, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution};
@@ -250,7 +250,11 @@ impl Database {
     }
 
     /// Fetch a single entry by its ID and user ID.
-    pub async fn get_entry_by_id(&self, entry_id: i64, user_id: i64) -> Result<Option<Entry>, DbError> {
+    pub async fn get_entry_by_id(
+        &self,
+        entry_id: i64,
+        user_id: i64,
+    ) -> Result<Option<Entry>, DbError> {
         let entry = sqlx::query_as::<_, Entry>(
             r#"
             SELECT id, user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at
@@ -367,11 +371,7 @@ impl Database {
     }
 
     /// Retrieve the most frequently logged distinct partner names for a specific user.
-    pub async fn get_top_partners(
-        &self,
-        user_id: i64,
-        limit: i64,
-    ) -> Result<Vec<String>, DbError> {
+    pub async fn get_top_partners(&self, user_id: i64, limit: i64) -> Result<Vec<String>, DbError> {
         self.get_top_field_values(TopField::PartnerName, user_id, limit)
             .await
     }
@@ -586,7 +586,8 @@ impl Database {
         };
 
         use chrono::NaiveDate;
-        let mut unique_dates: Vec<NaiveDate> = parsed_datetimes.iter().map(|dt| dt.date()).collect();
+        let mut unique_dates: Vec<NaiveDate> =
+            parsed_datetimes.iter().map(|dt| dt.date()).collect();
         unique_dates.sort();
         unique_dates.dedup();
 

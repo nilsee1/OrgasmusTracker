@@ -137,7 +137,10 @@ fn test_format_entries_list_text_escaping() {
 fn test_escape_csv_field() {
     assert_eq!(escape_csv_field("Hello World"), "Hello World");
     assert_eq!(escape_csv_field("Hello;World"), "\"Hello;World\"");
-    assert_eq!(escape_csv_field("Hello \"World\""), "\"Hello \"\"World\"\"\"");
+    assert_eq!(
+        escape_csv_field("Hello \"World\""),
+        "\"Hello \"\"World\"\"\""
+    );
     assert_eq!(escape_csv_field("Line1\nLine2"), "\"Line1\nLine2\"");
     assert_eq!(escape_csv_field("Line1\r\nLine2"), "\"Line1\r\nLine2\"");
     assert_eq!(escape_csv_field("A;\"B\"\nC"), "\"A;\"\"B\"\"\nC\"");
@@ -275,13 +278,11 @@ fn test_format_statistics_text_extended_sections() {
                 avg_quality: None,
             },
         ],
-        top_partners: vec![
-            RankedStatItem {
-                name: "Julia & Sarah".to_string(),
-                count: 10,
-                avg_quality: Some(8.9),
-            },
-        ],
+        top_partners: vec![RankedStatItem {
+            name: "Julia & Sarah".to_string(),
+            count: 10,
+            avg_quality: Some(8.9),
+        }],
         current_streak_days: 3,
         longest_streak_days: 7,
         days_since_last: Some(0), // Heute

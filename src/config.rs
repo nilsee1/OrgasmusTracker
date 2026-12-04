@@ -176,4 +176,3 @@ pub fn get_commit_sha(compile_time_sha: Option<&str>) -> String {
         runtime_image_sha.as_deref(),
     )
 }
-

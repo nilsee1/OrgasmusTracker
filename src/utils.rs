@@ -169,10 +169,7 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
             }
 
             if let Some(loc) = &entry.location {
-                block_lines.push(format!(
-                    "   📍 Ort: {}",
-                    html_escape::encode_text(loc)
-                ));
+                block_lines.push(format!("   📍 Ort: {}", html_escape::encode_text(loc)));
             }
 
             if let Some(quality) = entry.quality {
@@ -221,7 +218,10 @@ pub fn format_statistics_text(stats: &StatsSummary, current_year: i32) -> String
 
     let prev_year = current_year - 1;
     let prev_year_line = if stats.count_previous_year > 0 {
-        format!("\n• Vorjahr ({}): <b>{}</b>", prev_year, stats.count_previous_year)
+        format!(
+            "\n• Vorjahr ({}): <b>{}</b>",
+            prev_year, stats.count_previous_year
+        )
     } else {
         String::new()
     };
@@ -253,8 +253,14 @@ pub fn format_statistics_text(stats: &StatsSummary, current_year: i32) -> String
 
     let mut streak_lines = vec![
         "🔥 <b>Serien &amp; Abstände:</b>".to_string(),
-        format!("• Aktuelle Serie: <b>{} Tag(e)</b>", stats.current_streak_days),
-        format!("• Längste Serie: <b>{} Tag(e)</b>", stats.longest_streak_days),
+        format!(
+            "• Aktuelle Serie: <b>{} Tag(e)</b>",
+            stats.current_streak_days
+        ),
+        format!(
+            "• Längste Serie: <b>{} Tag(e)</b>",
+            stats.longest_streak_days
+        ),
     ];
 
     if let Some(d) = stats.days_since_last {
@@ -377,5 +383,3 @@ pub fn generate_csv_export(entries: &[Entry]) -> Vec<u8> {
 
     buffer
 }
-
-

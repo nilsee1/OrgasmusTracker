@@ -24,16 +24,25 @@ use tempfile::NamedTempFile;
 #[test]
 fn test_command_parsing() {
     assert_eq!(Command::parse("/start", "bot").unwrap(), Command::Start);
-    assert_eq!(Command::parse("/orgasmus", "bot").unwrap(), Command::Orgasmus);
+    assert_eq!(
+        Command::parse("/orgasmus", "bot").unwrap(),
+        Command::Orgasmus
+    );
     assert_eq!(Command::parse("/liste", "bot").unwrap(), Command::Liste);
     assert_eq!(Command::parse("/letzte", "bot").unwrap(), Command::Letzte);
     assert_eq!(Command::parse("/list", "bot").unwrap(), Command::List);
-    assert_eq!(Command::parse("/statistik", "bot").unwrap(), Command::Statistik);
+    assert_eq!(
+        Command::parse("/statistik", "bot").unwrap(),
+        Command::Statistik
+    );
     assert_eq!(Command::parse("/stats", "bot").unwrap(), Command::Stats);
     assert_eq!(Command::parse("/export", "bot").unwrap(), Command::Export);
     assert_eq!(Command::parse("/hilfe", "bot").unwrap(), Command::Hilfe);
     assert_eq!(Command::parse("/help", "bot").unwrap(), Command::Help);
-    assert_eq!(Command::parse("/abbrechen", "bot").unwrap(), Command::Abbrechen);
+    assert_eq!(
+        Command::parse("/abbrechen", "bot").unwrap(),
+        Command::Abbrechen
+    );
     assert_eq!(Command::parse("/cancel", "bot").unwrap(), Command::Cancel);
 }
 
@@ -485,14 +494,8 @@ fn test_format_user_log_fields_and_identifier() {
         "Nils (ID: 12345678)"
     );
     // Fallback to ID only when neither username nor first_name is set
-    assert_eq!(
-        format_user_log_fields(None, None, 12345678),
-        "ID: 12345678"
-    );
-    assert_eq!(
-        format_user_log_identifier(None, 987654),
-        "ID: 987654"
-    );
+    assert_eq!(format_user_log_fields(None, None, 12345678), "ID: 12345678");
+    assert_eq!(format_user_log_identifier(None, 987654), "ID: 987654");
 
     // Verify teloxide::types::User parsing with and without username
     let user_with_username: teloxide::types::User = serde_json::from_str(
@@ -504,10 +507,8 @@ fn test_format_user_log_fields_and_identifier() {
         "@nils_dev (ID: 12345678)"
     );
 
-    let user_without_username: teloxide::types::User = serde_json::from_str(
-        r#"{"id": 87654321, "is_bot": false, "first_name": "Max"}"#,
-    )
-    .unwrap();
+    let user_without_username: teloxide::types::User =
+        serde_json::from_str(r#"{"id": 87654321, "is_bot": false, "first_name": "Max"}"#).unwrap();
     assert_eq!(
         format_user_log_identifier(Some(&user_without_username), 87654321),
         "Max (ID: 87654321)"
