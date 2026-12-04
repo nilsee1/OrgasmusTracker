@@ -15,7 +15,7 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
   - **📝 Ausführlicher Modus:** Erfasst schrittweise Datum/Uhrzeit (mit Schnellauswahl *Jetzt* und Zukunftsvalidierung), Begleitung (*Alleine* oder *Mit anderer Person* + Name mit Längenprüfung), Qualität (Skala *1 bis 10*), Stichworte und Notizen (max. 300 Zeichen).
-  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt.
+  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt. Wird schon vor dem Stichwort-Schritt `✅ Fertigstellen` gewählt, zeigt die Zusammenfassung keine Stichwort-Zeile (statt *Keine*).
   - **Globale Navigation:** In jedem Schritt stehen `✅ Fertigstellen` (speichert alle bisherigen Angaben) und `❌ Abbruch` (verwirft den Entwurf) bereit.
   - **Saubere UI:** Vorherige Inline-Keyboards werden bei Texteingaben automatisch entfernt.
 - **📜 Verlauf, Historie & Löschen (`/liste` oder `/letzte`):**
@@ -173,7 +173,7 @@ docker compose restart
 Falls du den Bot direkt mit Rust ausführen möchtest:
 
 ### 1. Tests ausführen
-Das Projekt enthält eine umfassende Testsuite mit 28 Unit- und Integrationstests:
+Das Projekt enthält eine umfassende Testsuite mit 128 Unit- und Integrationstests:
 
 ```bash
 cargo test
@@ -189,7 +189,7 @@ cargo run --release
 ## 🔄 CI/CD mit GitHub Actions & GitHub Container Registry (ghcr.io)
 
 Die im Repository enthaltene Workflow-Datei [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) übernimmt vollautomatisch:
-1. **Automatisierte Tests:** Führt bei jedem Push und Pull Request die gesamte Rust-Testsuite (`cargo test`) aus.
+1. **Automatisierte Prüfungen:** Prüft bei jedem Push und Pull Request die Formatierung (`cargo fmt --all -- --check`) und Lints (`cargo clippy --all-targets -- -D warnings`) und führt die gesamte Rust-Testsuite (`cargo test`) aus.
 2. **Multi-Arch Docker Build & Push:**
    - Baut das schlanke Produktions-Image via Multi-Stage-Build und veröffentlicht es auf `ghcr.io`.
    - Tags: `:latest`, `:sha-...` und semantische Versionen (`:v*`).

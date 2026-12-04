@@ -238,7 +238,7 @@ impl Database {
     }
 
     /// Fill `entry_keywords` from `entries.keywords` for entries that have
-    /// keywords but no keyword rows yet (entries saved before v1.3.0, or while
+    /// keywords but no keyword rows yet (entries saved before v1.2.1, or while
     /// running an older version after a rollback).
     ///
     /// Idempotent: entries that already have rows are skipped, and rows are
