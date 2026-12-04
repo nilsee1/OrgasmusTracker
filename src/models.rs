@@ -11,6 +11,15 @@ pub const MAX_LOCATION_LENGTH: usize = 100;
 /// Maximum allowed length for description notes.
 pub const MAX_DESCRIPTION_LENGTH: usize = 300;
 
+/// Maximum number of configurable keywords offered in the keyword selection step.
+pub const MAX_KEYWORDS: usize = 10;
+
+/// Maximum allowed length (in characters) of a single configured keyword.
+pub const MAX_KEYWORD_LENGTH: usize = 32;
+
+/// Separator used to store multiple selected keywords in a single database column.
+pub const KEYWORD_SEPARATOR: &str = ", ";
+
 /// Database model representing an orgasm tracker entry.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq, Eq)]
 pub struct Entry {
@@ -22,8 +31,26 @@ pub struct Entry {
     pub partner_name: Option<String>,
     pub location: Option<String>,
     pub quality: Option<i64>,
+    pub keywords: Option<String>, // joined with KEYWORD_SEPARATOR, NULL if none selected
     pub description: Option<String>,
     pub created_at: String,
+}
+
+/// Field values for inserting a new entry via `Database::add_entry`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NewEntry<'a> {
+    pub user_id: i64,
+    pub entry_type: &'a str,
+    pub timestamp: &'a str,
+    pub company: Option<&'a str>,
+    pub partner_name: Option<&'a str>,
+    pub location: Option<&'a str>,
+    pub quality: Option<i64>,
+    /// Selected keywords; stored joined with `KEYWORD_SEPARATOR`, or NULL if empty.
+    pub keywords: &'a [String],
+    pub description: Option<&'a str>,
+    /// Creation timestamp (RFC 3339); defaults to the current UTC time if `None`.
+    pub created_at: Option<&'a str>,
 }
 
 /// Draft entry collected progressively during the conversation flow.
@@ -35,6 +62,8 @@ pub struct DraftEntry {
     pub partner_name: Option<String>,
     pub location: Option<String>,
     pub quality: Option<i64>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
     pub description: Option<String>,
 }
 

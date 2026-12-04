@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use orgasmus_tracker::config::{get_commit_sha, resolve_commit_sha, Config};
+use orgasmus_tracker::config::{get_commit_sha, parse_keywords, resolve_commit_sha, Config};
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
-    Entry, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH,
+    Entry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH,
+    MAX_PARTNER_NAME_LENGTH,
 };
 use teloxide::types::InlineKeyboardButtonKind;
 
@@ -36,6 +37,7 @@ fn test_is_user_allowed() {
         allowed_user_ids: allowed,
         db_path: ":memory:".to_string(),
         timezone: chrono_tz::Europe::Berlin,
+        keywords: Vec::new(),
     };
 
     assert!(config.is_user_allowed(12345));
@@ -235,6 +237,7 @@ fn test_keyboards_structure() {
             partner_name: None,
             location: None,
             quality: None,
+            keywords: None,
             description: None,
             created_at: "now".to_string(),
         },
@@ -247,6 +250,7 @@ fn test_keyboards_structure() {
             partner_name: None,
             location: None,
             quality: None,
+            keywords: None,
             description: None,
             created_at: "now".to_string(),
         },
@@ -333,3 +337,242 @@ fn test_get_commit_sha_from_env() {
     }
 }
 
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn restore_env(key: &str, previous: Option<String>) {
+    match previous {
+        Some(v) => std::env::set_var(key, v),
+        None => std::env::remove_var(key),
+    }
+}
+
+#[test]
+fn test_keyword_limit_constants() {
+    assert_eq!(MAX_KEYWORDS, 10);
+    assert_eq!(MAX_KEYWORD_LENGTH, 32);
+}
+
+#[test]
+fn test_parse_keywords_trims_and_drops_empty_items() {
+    assert_eq!(
+        parse_keywords("  Entspannt , Intensiv,,  ,Spontan  ,"),
+        strings(&["Entspannt", "Intensiv", "Spontan"])
+    );
+    // Inner whitespace of a keyword is preserved
+    assert_eq!(
+        parse_keywords("Sehr entspannt,  Am Morgen "),
+        strings(&["Sehr entspannt", "Am Morgen"])
+    );
+}
+
+#[test]
+fn test_parse_keywords_empty_or_missing_input() {
+    assert!(parse_keywords("").is_empty());
+    assert!(parse_keywords("   ").is_empty());
+    assert!(parse_keywords(",, ,\t,").is_empty());
+}
+
+#[test]
+fn test_parse_keywords_case_insensitive_dedup_keeps_first_and_order() {
+    assert_eq!(
+        parse_keywords("Intensiv, entspannt, INTENSIV, Spontan, Entspannt, intensiv"),
+        strings(&["Intensiv", "entspannt", "Spontan"])
+    );
+    // Case folding also works for non-ASCII characters
+    assert_eq!(
+        parse_keywords("Übermütig, übermütig, ÜBERMÜTIG"),
+        strings(&["Übermütig"])
+    );
+}
+
+#[test]
+fn test_parse_keywords_caps_at_max_keywords() {
+    let raw = (1..=12)
+        .map(|i| format!("KW{}", i))
+        .collect::<Vec<_>>()
+        .join(",");
+    let expected: Vec<String> = (1..=10).map(|i| format!("KW{}", i)).collect();
+
+    let parsed = parse_keywords(&raw);
+    assert_eq!(parsed.len(), MAX_KEYWORDS);
+    assert_eq!(parsed, expected);
+}
+
+#[test]
+fn test_parse_keywords_skips_too_long_items() {
+    let max_len = "A".repeat(MAX_KEYWORD_LENGTH);
+    let too_long = "B".repeat(MAX_KEYWORD_LENGTH + 1);
+    // Length is counted in characters, not bytes
+    let umlauts_max_len = "ä".repeat(MAX_KEYWORD_LENGTH);
+    let umlauts_too_long = "ö".repeat(MAX_KEYWORD_LENGTH + 1);
+    let raw = format!(
+        "Kurz,{},{},{},{},Ende",
+        max_len, too_long, umlauts_max_len, umlauts_too_long
+    );
+
+    assert_eq!(
+        parse_keywords(&raw),
+        vec![
+            "Kurz".to_string(),
+            max_len,
+            umlauts_max_len,
+            "Ende".to_string()
+        ]
+    );
+}
+
+#[test]
+fn test_parse_keywords_skipped_items_do_not_count_towards_cap() {
+    let mut items = vec![
+        "KW1".to_string(),
+        "kw1".to_string(),
+        "X".repeat(MAX_KEYWORD_LENGTH + 1),
+    ];
+    items.extend((2..=11).map(|i| format!("KW{}", i)));
+    let expected: Vec<String> = (1..=10).map(|i| format!("KW{}", i)).collect();
+
+    assert_eq!(parse_keywords(&items.join(",")), expected);
+}
+
+#[test]
+fn test_config_from_env_keywords() {
+    let _guard = ENV_MUTEX.lock().unwrap();
+    let prev_token = std::env::var("TELEGRAM_BOT_TOKEN").ok();
+    let prev_allowed = std::env::var("ALLOWED_USER_IDS").ok();
+    let prev_keywords = std::env::var("KEYWORDS").ok();
+
+    std::env::set_var("TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN");
+    std::env::set_var("ALLOWED_USER_IDS", "111");
+
+    std::env::set_var("KEYWORDS", " Entspannt, intensiv ,ENTSPANNT,, Spontan");
+    let cfg = Config::from_env().expect("Config should load with KEYWORDS");
+    assert_eq!(cfg.keywords, strings(&["Entspannt", "intensiv", "Spontan"]));
+
+    // An empty KEYWORDS value is valid and yields no keywords
+    std::env::set_var("KEYWORDS", "");
+    let cfg_empty = Config::from_env().expect("Config should load with empty KEYWORDS");
+    assert!(cfg_empty.keywords.is_empty());
+
+    // A missing KEYWORDS variable must not prevent the bot from starting
+    std::env::remove_var("KEYWORDS");
+    let cfg_missing = Config::from_env().expect("Config should load without KEYWORDS");
+    assert!(cfg_missing.keywords.len() <= MAX_KEYWORDS);
+
+    restore_env("TELEGRAM_BOT_TOKEN", prev_token);
+    restore_env("ALLOWED_USER_IDS", prev_allowed);
+    restore_env("KEYWORDS", prev_keywords);
+}
+
+fn numbered_keywords(count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("Stichwort {}", i)).collect()
+}
+
+#[test]
+fn test_keywords_keyboard_button_counts_and_layout() {
+    for (count, expected_buttons) in [(0usize, 0usize), (3, 3), (10, 10), (12, 10)] {
+        let keywords = numbered_keywords(count);
+        let kb = get_keywords_keyboard(&keywords, &BTreeSet::new());
+
+        // Keyword rows (2 per row) + "Weiter" row + finish/cancel row
+        let keyword_row_count = expected_buttons.div_ceil(2);
+        assert_eq!(kb.inline_keyboard.len(), keyword_row_count + 2);
+
+        let keyword_rows = &kb.inline_keyboard[..keyword_row_count];
+        for (i, row) in keyword_rows.iter().enumerate() {
+            let is_last = i + 1 == keyword_rows.len();
+            let expected_len = if is_last && expected_buttons % 2 == 1 {
+                1
+            } else {
+                2
+            };
+            assert_eq!(row.len(), expected_len);
+        }
+
+        let buttons: Vec<_> = keyword_rows.iter().flatten().collect();
+        assert_eq!(buttons.len(), expected_buttons);
+        for (idx, btn) in buttons.iter().enumerate() {
+            assert_eq!(btn.text, format!("⬜ {}", keywords[idx]));
+            assert_eq!(
+                btn.kind,
+                InlineKeyboardButtonKind::CallbackData(format!("{}{}", KEYWORD_TOGGLE_PREFIX, idx))
+            );
+        }
+
+        let weiter_row = &kb.inline_keyboard[keyword_row_count];
+        assert_eq!(weiter_row.len(), 1);
+        assert_eq!(weiter_row[0].text, "➡️ Weiter");
+        assert_eq!(
+            weiter_row[0].kind,
+            InlineKeyboardButtonKind::CallbackData(KEYWORDS_DONE.to_string())
+        );
+
+        let action_row = kb.inline_keyboard.last().unwrap();
+        assert_eq!(action_row.len(), 2);
+        assert_eq!(action_row[0].text, "✅ Fertigstellen");
+        assert_eq!(
+            action_row[0].kind,
+            InlineKeyboardButtonKind::CallbackData(ACTION_FINISH.to_string())
+        );
+        assert_eq!(action_row[1].text, "❌ Abbruch");
+        assert_eq!(
+            action_row[1].kind,
+            InlineKeyboardButtonKind::CallbackData(ACTION_CANCEL.to_string())
+        );
+    }
+}
+
+#[test]
+fn test_keywords_keyboard_selection_labels_and_weiter_count() {
+    let keywords = numbered_keywords(5);
+    let selected: BTreeSet<usize> = [0, 3].into_iter().collect();
+    let kb = get_keywords_keyboard(&keywords, &selected);
+
+    let buttons: Vec<_> = kb.inline_keyboard[..3].iter().flatten().collect();
+    assert_eq!(buttons.len(), 5);
+    for (idx, btn) in buttons.iter().enumerate() {
+        let icon = if selected.contains(&idx) {
+            "☑️"
+        } else {
+            "⬜"
+        };
+        assert_eq!(btn.text, format!("{} {}", icon, keywords[idx]));
+    }
+
+    assert_eq!(kb.inline_keyboard[3][0].text, "➡️ Weiter (2)");
+    assert_eq!(
+        kb.inline_keyboard[3][0].kind,
+        InlineKeyboardButtonKind::CallbackData(KEYWORDS_DONE.to_string())
+    );
+    assert_eq!(kb.inline_keyboard[4][0].text, "✅ Fertigstellen");
+    assert_eq!(kb.inline_keyboard[4][1].text, "❌ Abbruch");
+
+    // Selected indices outside the shown keywords are not counted
+    let stale: BTreeSet<usize> = [1, 7, 42].into_iter().collect();
+    let kb_stale = get_keywords_keyboard(&keywords, &stale);
+    assert_eq!(kb_stale.inline_keyboard[3][0].text, "➡️ Weiter (1)");
+}
+
+#[test]
+fn test_keywords_keyboard_callback_data_within_telegram_limit() {
+    // Max-length multi-byte keywords: callback data only carries the index
+    let keywords: Vec<String> = (0..MAX_KEYWORDS + 2)
+        .map(|i| format!("{:02}{}", i, "😀".repeat(MAX_KEYWORD_LENGTH - 2)))
+        .collect();
+    let all_selected: BTreeSet<usize> = (0..keywords.len()).collect();
+    let kb = get_keywords_keyboard(&keywords, &all_selected);
+
+    for btn in kb.inline_keyboard.iter().flatten() {
+        match &btn.kind {
+            InlineKeyboardButtonKind::CallbackData(data) => {
+                assert!(data.len() <= 64, "callback data too long: {}", data);
+                assert!(!data.contains('😀'));
+            }
+            other => panic!("unexpected button kind: {:?}", other),
+        }
+    }
+
+    // 10 keyword buttons in 5 rows, all selected
+    assert_eq!(kb.inline_keyboard[5][0].text, "➡️ Weiter (10)");
+}

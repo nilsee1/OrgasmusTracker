@@ -1,7 +1,7 @@
 //! Helper utilities for date parsing, formatting, and HTML message construction.
 
+use crate::models::{DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH};
 use chrono::NaiveDateTime;
-use crate::models::{DraftEntry, Entry, StatsSummary, MAX_DESCRIPTION_LENGTH};
 
 /// Parse a German datetime string such as "19.10.2026 18:30" or ISO formats into NaiveDateTime.
 pub fn parse_german_datetime(input: &str) -> Option<NaiveDateTime> {
@@ -46,8 +46,27 @@ pub fn format_timestamp_display(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// Join selected keywords into the stored form ("A, B"). Blank items are
+/// skipped; returns `None` if nothing remains, so the column is stored as NULL.
+pub fn join_keywords(keywords: &[String]) -> Option<String> {
+    let cleaned: Vec<&str> = keywords
+        .iter()
+        .map(|keyword| keyword.trim())
+        .filter(|keyword| !keyword.is_empty())
+        .collect();
+
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.join(KEYWORD_SEPARATOR))
+    }
+}
+
 /// Format a German HTML confirmation summary of a saved detailed entry.
-pub fn format_detailed_summary(draft: &DraftEntry) -> String {
+///
+/// The keywords line is shown if keywords were selected or `keywords_configured`
+/// is true (then as "Keine"); otherwise it is omitted.
+pub fn format_detailed_summary(draft: &DraftEntry, keywords_configured: bool) -> String {
     let ts = draft.timestamp.as_deref().unwrap_or("");
     let formatted_ts = format_timestamp_display(ts);
 
@@ -83,6 +102,15 @@ pub fn format_detailed_summary(draft: &DraftEntry) -> String {
         lines.push(format!("⭐ <b>Qualität:</b> {}/10", q));
     } else {
         lines.push("⭐ <b>Qualität:</b> <i>Keine Angabe</i>".to_string());
+    }
+
+    match join_keywords(&draft.keywords) {
+        Some(keywords) => lines.push(format!(
+            "🏷️ <b>Stichworte:</b> {}",
+            html_escape::encode_text(&keywords)
+        )),
+        None if keywords_configured => lines.push("🏷️ <b>Stichworte:</b> <i>Keine</i>".to_string()),
+        None => {}
     }
 
     if let Some(desc) = &draft.description {
@@ -149,6 +177,13 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
 
             if let Some(quality) = entry.quality {
                 block_lines.push(format!("   ⭐ Qualität: {}/10", quality));
+            }
+
+            if let Some(keywords) = entry.keywords.as_deref().filter(|k| !k.trim().is_empty()) {
+                block_lines.push(format!(
+                    "   🏷️ Stichworte: {}",
+                    html_escape::encode_text(keywords)
+                ));
             }
 
             if let Some(desc) = &entry.description {
@@ -318,13 +353,14 @@ pub fn generate_csv_export(entries: &[Entry]) -> Vec<u8> {
     // Prepend UTF-8 BOM (\u{FEFF}) for German Excel
     buffer.extend_from_slice("\u{FEFF}".as_bytes());
 
-    let header = "ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Notiz;Erstellt_Am\r\n";
+    let header =
+        "ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Stichworte;Notiz;Erstellt_Am\r\n";
     buffer.extend_from_slice(header.as_bytes());
 
     for entry in entries {
         let quality_str = entry.quality.map(|q| q.to_string()).unwrap_or_default();
         let line = format!(
-            "{};{};{};{};{};{};{};{};{}\r\n",
+            "{};{};{};{};{};{};{};{};{};{}\r\n",
             entry.id,
             escape_csv_field(&entry.r#type),
             escape_csv_field(&entry.timestamp),
@@ -332,6 +368,7 @@ pub fn generate_csv_export(entries: &[Entry]) -> Vec<u8> {
             escape_csv_field(entry.partner_name.as_deref().unwrap_or("")),
             escape_csv_field(entry.location.as_deref().unwrap_or("")),
             escape_csv_field(&quality_str),
+            escape_csv_field(entry.keywords.as_deref().unwrap_or("")),
             escape_csv_field(entry.description.as_deref().unwrap_or("")),
             escape_csv_field(&entry.created_at),
         );

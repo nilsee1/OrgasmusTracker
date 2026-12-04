@@ -6,7 +6,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Error as SqlxError, Row, SqlitePool};
 use thiserror::Error;
 
-use crate::models::{Entry, RankedStatItem, StatsSummary, TimeOfDayDistribution};
+use crate::models::{Entry, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution};
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -123,6 +123,7 @@ impl Database {
                 partner_name TEXT NULL,
                 location TEXT NULL,
                 quality INTEGER NULL,
+                keywords TEXT NULL,
                 description TEXT NULL,
                 created_at TEXT NOT NULL
             );
@@ -131,16 +132,23 @@ impl Database {
         .execute(&self.pool)
         .await?;
 
-        // Migration for existing tables: ensure location column exists
+        // Migration for existing tables: ensure location and keywords columns exist
         let table_info = sqlx::query("PRAGMA table_info(entries);")
             .fetch_all(&self.pool)
             .await?;
-        let has_location = table_info.iter().any(|row| {
-            let col_name: String = row.get("name");
-            col_name == "location"
-        });
-        if !has_location {
+        let has_column = |name: &str| {
+            table_info.iter().any(|row| {
+                let col_name: String = row.get("name");
+                col_name == name
+            })
+        };
+        if !has_column("location") {
             sqlx::query("ALTER TABLE entries ADD COLUMN location TEXT;")
+                .execute(&self.pool)
+                .await?;
+        }
+        if !has_column("keywords") {
+            sqlx::query("ALTER TABLE entries ADD COLUMN keywords TEXT;")
                 .execute(&self.pool)
                 .await?;
         }
@@ -178,30 +186,19 @@ impl Database {
     }
 
     /// Insert a new orgasm tracking entry and return its generated ID.
-    pub async fn add_entry(
-        &self,
-        user_id: i64,
-        entry_type: &str,
-        timestamp: &str,
-        company: Option<&str>,
-        partner_name: Option<&str>,
-        location: Option<&str>,
-        quality: Option<i64>,
-        description: Option<&str>,
-        created_at: Option<&str>,
-    ) -> Result<i64, DbError> {
-        if entry_type != "simple" && entry_type != "detailed" {
-            return Err(DbError::InvalidType(entry_type.to_string()));
+    pub async fn add_entry(&self, entry: NewEntry<'_>) -> Result<i64, DbError> {
+        if entry.entry_type != "simple" && entry.entry_type != "detailed" {
+            return Err(DbError::InvalidType(entry.entry_type.to_string()));
         }
 
-        if let Some(q) = quality {
+        if let Some(q) = entry.quality {
             if !(1..=10).contains(&q) {
                 return Err(DbError::InvalidQuality(q));
             }
         }
 
         let default_created_at;
-        let created_at_val = match created_at {
+        let created_at_val = match entry.created_at {
             Some(ca) => ca,
             None => {
                 default_created_at = chrono::Utc::now().to_rfc3339();
@@ -209,20 +206,23 @@ impl Database {
             }
         };
 
+        let keywords = crate::utils::join_keywords(entry.keywords);
+
         let result = sqlx::query(
             r#"
-            INSERT INTO entries (user_id, type, timestamp, company, partner_name, location, quality, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            INSERT INTO entries (user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             "#,
         )
-        .bind(user_id)
-        .bind(entry_type)
-        .bind(timestamp)
-        .bind(company)
-        .bind(partner_name)
-        .bind(location)
-        .bind(quality)
-        .bind(description)
+        .bind(entry.user_id)
+        .bind(entry.entry_type)
+        .bind(entry.timestamp)
+        .bind(entry.company)
+        .bind(entry.partner_name)
+        .bind(entry.location)
+        .bind(entry.quality)
+        .bind(keywords)
+        .bind(entry.description)
         .bind(created_at_val)
         .execute(&self.pool)
         .await?;
@@ -234,7 +234,7 @@ impl Database {
     pub async fn get_last_entries(&self, user_id: i64, limit: i64) -> Result<Vec<Entry>, DbError> {
         let entries = sqlx::query_as::<_, Entry>(
             r#"
-            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, description, created_at
+            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at
             FROM entries
             WHERE user_id = ?
             ORDER BY timestamp DESC, id DESC
@@ -253,7 +253,7 @@ impl Database {
     pub async fn get_entry_by_id(&self, entry_id: i64, user_id: i64) -> Result<Option<Entry>, DbError> {
         let entry = sqlx::query_as::<_, Entry>(
             r#"
-            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, description, created_at
+            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at
             FROM entries
             WHERE id = ? AND user_id = ?;
             "#,
@@ -307,7 +307,7 @@ impl Database {
     pub async fn get_all_entries(&self, user_id: i64) -> Result<Vec<Entry>, DbError> {
         let entries = sqlx::query_as::<_, Entry>(
             r#"
-            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, description, created_at
+            SELECT id, user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at
             FROM entries
             WHERE user_id = ?
             ORDER BY timestamp ASC, id ASC;

@@ -9,9 +9,8 @@ use teloxide::types::{BotCommand, ParseMode};
 use orgasmus_tracker::config::{get_commit_sha, Config};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    handle_callback_query, handle_command, handle_datetime_message,
-    handle_description_message, handle_location_message,
-    handle_partner_name_message, Command, State,
+    handle_callback_query, handle_command, handle_datetime_message, handle_description_message,
+    handle_keywords_message, handle_location_message, handle_partner_name_message, Command, State,
 };
 
 #[tokio::main]
@@ -101,6 +100,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 last_keyboard_msg_id
             }]
             .endpoint(handle_location_message),
+        )
+        .branch(
+            dptree::case![State::Keywords {
+                draft,
+                selected,
+                last_keyboard_msg_id
+            }]
+            .endpoint(handle_keywords_message),
         )
         .branch(
             dptree::case![State::Description { draft, last_keyboard_msg_id }]

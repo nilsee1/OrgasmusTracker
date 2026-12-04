@@ -2,9 +2,8 @@ use orgasmus_tracker::models::{
     DraftEntry, Entry, RankedStatItem, StatsSummary, TimeOfDayDistribution, MAX_DESCRIPTION_LENGTH,
 };
 use orgasmus_tracker::utils::{
-    escape_csv_field, format_detailed_summary, format_entries_list_text,
-    format_statistics_text, format_timestamp_display, generate_csv_export,
-    parse_german_datetime,
+    escape_csv_field, format_detailed_summary, format_entries_list_text, format_statistics_text,
+    format_timestamp_display, generate_csv_export, join_keywords, parse_german_datetime,
 };
 
 #[test]
@@ -49,10 +48,11 @@ fn test_format_detailed_summary() {
         partner_name: Some("Julia".to_string()),
         location: Some("Nils".to_string()),
         quality: Some(10),
+        keywords: Vec::new(),
         description: Some("Wunderbar!".to_string()),
     };
 
-    let summary = format_detailed_summary(&draft);
+    let summary = format_detailed_summary(&draft, false);
     assert!(summary.contains("Ausführlicher Orgasmus erfolgreich gespeichert!"));
     assert!(summary.contains("19.10.2026 um 18:30 Uhr"));
     assert!(summary.contains("Mit anderer Person (Julia)"));
@@ -70,10 +70,11 @@ fn test_format_detailed_summary_alone() {
         partner_name: None,
         location: None,
         quality: Some(8),
+        keywords: Vec::new(),
         description: None,
     };
 
-    let summary = format_detailed_summary(&draft);
+    let summary = format_detailed_summary(&draft, false);
     assert!(summary.contains("Begleitung:</b> Alleine"));
     assert!(!summary.contains("Ort:"));
     assert!(summary.contains("8/10"));
@@ -98,6 +99,7 @@ fn test_format_entries_list_text_truncation() {
         partner_name: None,
         location: None,
         quality: Some(9),
+        keywords: None,
         description: Some(long_desc.clone()),
         created_at: "2026-10-19T18:30:00Z".to_string(),
     };
@@ -119,6 +121,7 @@ fn test_format_entries_list_text_escaping() {
         partner_name: Some("<script>bad()</script>".to_string()),
         location: Some("<b>Home</b>".to_string()),
         quality: Some(5),
+        keywords: None,
         description: Some("<b>Note & \"Quotes\"</b>".to_string()),
         created_at: "2026-10-19T18:30:00Z".to_string(),
     };
@@ -147,7 +150,9 @@ fn test_generate_csv_export_empty() {
     // Verify UTF-8 BOM
     assert!(content.starts_with('\u{FEFF}'));
     // Verify header line
-    assert!(content.contains("ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Notiz;Erstellt_Am\r\n"));
+    assert!(content.contains(
+        "ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Stichworte;Notiz;Erstellt_Am\r\n"
+    ));
     let lines: Vec<&str> = content.split("\r\n").filter(|s| !s.is_empty()).collect();
     assert_eq!(lines.len(), 1); // Header only
 }
@@ -164,6 +169,7 @@ fn test_generate_csv_export_records() {
             partner_name: None,
             location: None,
             quality: None,
+            keywords: None,
             description: None,
             created_at: "2026-10-19T12:00:00Z".to_string(),
         },
@@ -176,6 +182,7 @@ fn test_generate_csv_export_records() {
             partner_name: Some("Julia; Sarah".to_string()),
             location: Some("Mika; Nils".to_string()),
             quality: Some(9),
+            keywords: None,
             description: Some("Toll & \"wundervoll\"\nZweite Zeile".to_string()),
             created_at: "2026-10-20T18:35:00Z".to_string(),
         },
@@ -185,8 +192,8 @@ fn test_generate_csv_export_records() {
     let content = String::from_utf8(bytes).unwrap();
 
     assert!(content.starts_with('\u{FEFF}'));
-    assert!(content.contains("1;simple;2026-10-19 12:00;;;;;;2026-10-19T12:00:00Z\r\n"));
-    assert!(content.contains("2;detailed;2026-10-20 18:30;Mit anderer Person;\"Julia; Sarah\";\"Mika; Nils\";9;\"Toll & \"\"wundervoll\"\"\nZweite Zeile\";2026-10-20T18:35:00Z\r\n"));
+    assert!(content.contains("1;simple;2026-10-19 12:00;;;;;;;2026-10-19T12:00:00Z\r\n"));
+    assert!(content.contains("2;detailed;2026-10-20 18:30;Mit anderer Person;\"Julia; Sarah\";\"Mika; Nils\";9;;\"Toll & \"\"wundervoll\"\"\nZweite Zeile\";2026-10-20T18:35:00Z\r\n"));
 }
 
 #[test]
@@ -343,3 +350,142 @@ fn test_format_statistics_text_omits_empty_top_sections() {
     assert!(!text.contains("💖 <b>Top Partner:</b>"));
 }
 
+fn keyword_draft(keywords: &[&str]) -> DraftEntry {
+    DraftEntry {
+        r#type: "detailed".to_string(),
+        timestamp: Some("2026-10-19 18:30".to_string()),
+        company: Some("Alleine".to_string()),
+        quality: Some(7),
+        keywords: keywords.iter().map(|k| k.to_string()).collect(),
+        description: Some("Notiz".to_string()),
+        ..Default::default()
+    }
+}
+
+fn detailed_entry(keywords: Option<&str>) -> Entry {
+    Entry {
+        id: 3,
+        user_id: 123,
+        r#type: "detailed".to_string(),
+        timestamp: "2026-10-19 18:30".to_string(),
+        company: Some("Alleine".to_string()),
+        partner_name: None,
+        location: None,
+        quality: Some(9),
+        keywords: keywords.map(str::to_string),
+        description: Some("Notiz".to_string()),
+        created_at: "2026-10-19T18:30:00Z".to_string(),
+    }
+}
+
+#[test]
+fn test_join_keywords() {
+    assert_eq!(join_keywords(&[]), None);
+    assert_eq!(join_keywords(&["  ".to_string(), String::new()]), None);
+    assert_eq!(
+        join_keywords(&["Entspannt".to_string()]),
+        Some("Entspannt".to_string())
+    );
+    assert_eq!(
+        join_keywords(&[
+            "Entspannt".to_string(),
+            " Intensiv ".to_string(),
+            "".to_string()
+        ]),
+        Some("Entspannt, Intensiv".to_string())
+    );
+}
+
+#[test]
+fn test_format_detailed_summary_with_keywords() {
+    let summary = format_detailed_summary(&keyword_draft(&["Entspannt", "Intensiv"]), true);
+    assert!(summary.contains("🏷️ <b>Stichworte:</b> Entspannt, Intensiv"));
+
+    // Keywords line sits between quality and description
+    let quality_pos = summary.find("⭐ <b>Qualität:</b> 7/10").unwrap();
+    let keywords_pos = summary.find("🏷️ <b>Stichworte:</b>").unwrap();
+    let description_pos = summary.find("📝 <b>Beschreibung:</b>").unwrap();
+    assert!(quality_pos < keywords_pos && keywords_pos < description_pos);
+
+    // Selected keywords are shown even if the flag says none are configured
+    let summary_unflagged =
+        format_detailed_summary(&keyword_draft(&["Entspannt", "Intensiv"]), false);
+    assert!(summary_unflagged.contains("🏷️ <b>Stichworte:</b> Entspannt, Intensiv"));
+}
+
+#[test]
+fn test_format_detailed_summary_keywords_configured_but_none_selected() {
+    let summary = format_detailed_summary(&keyword_draft(&[]), true);
+    assert!(summary.contains("🏷️ <b>Stichworte:</b> <i>Keine</i>"));
+}
+
+#[test]
+fn test_format_detailed_summary_omits_keywords_when_not_configured() {
+    let summary = format_detailed_summary(&keyword_draft(&[]), false);
+    assert!(!summary.contains("Stichworte"));
+    assert!(!summary.contains("🏷️"));
+}
+
+#[test]
+fn test_format_detailed_summary_keywords_html_escaping() {
+    let summary = format_detailed_summary(&keyword_draft(&["<b>&", "Ruhig"]), true);
+    assert!(summary.contains("🏷️ <b>Stichworte:</b> &lt;b&gt;&amp;, Ruhig"));
+    assert!(!summary.contains("<b>&"));
+}
+
+#[test]
+fn test_format_entries_list_text_with_keywords() {
+    let text = format_entries_list_text(&[detailed_entry(Some("Entspannt, Intensiv"))]);
+    assert!(text.contains("   ⭐ Qualität: 9/10\n   🏷️ Stichworte: Entspannt, Intensiv\n"));
+}
+
+#[test]
+fn test_format_entries_list_text_without_keywords() {
+    let text = format_entries_list_text(&[detailed_entry(None)]);
+    assert!(text.contains("   ⭐ Qualität: 9/10"));
+    assert!(!text.contains("Stichworte"));
+
+    // Simple entries never show a keywords line
+    let mut simple = detailed_entry(Some("Entspannt"));
+    simple.r#type = "simple".to_string();
+    let simple_text = format_entries_list_text(&[simple]);
+    assert!(!simple_text.contains("Stichworte"));
+}
+
+#[test]
+fn test_format_entries_list_text_keywords_html_escaping() {
+    let text = format_entries_list_text(&[detailed_entry(Some("<b>&, Ruhig"))]);
+    assert!(text.contains("   🏷️ Stichworte: &lt;b&gt;&amp;, Ruhig"));
+    assert!(!text.contains("<b>&"));
+}
+
+#[test]
+fn test_generate_csv_export_keywords_column() {
+    let mut with_special = detailed_entry(Some("Laut; \"wild\", Ruhig"));
+    with_special.id = 4;
+    let entries = vec![
+        detailed_entry(Some("Entspannt, Intensiv")),
+        detailed_entry(None),
+        with_special,
+    ];
+
+    let content = String::from_utf8(generate_csv_export(&entries)).unwrap();
+    let lines: Vec<&str> = content.split("\r\n").filter(|s| !s.is_empty()).collect();
+    assert_eq!(
+        lines[0],
+        "\u{FEFF}ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Stichworte;Notiz;Erstellt_Am"
+    );
+    assert_eq!(
+        lines[1],
+        "3;detailed;2026-10-19 18:30;Alleine;;;9;Entspannt, Intensiv;Notiz;2026-10-19T18:30:00Z"
+    );
+    assert_eq!(
+        lines[2],
+        "3;detailed;2026-10-19 18:30;Alleine;;;9;;Notiz;2026-10-19T18:30:00Z"
+    );
+    // Keywords containing ';' or '"' are quoted and escaped
+    assert_eq!(
+        lines[3],
+        "4;detailed;2026-10-19 18:30;Alleine;;;9;\"Laut; \"\"wild\"\", Ruhig\";Notiz;2026-10-19T18:30:00Z"
+    );
+}

@@ -14,7 +14,8 @@ use crate::config::Config;
 use crate::database::Database;
 use crate::keyboards::*;
 use crate::models::{
-    DraftEntry, Entry, MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH,
+    DraftEntry, Entry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
+    MAX_PARTNER_NAME_LENGTH,
 };
 use crate::utils::{
     format_detailed_summary, format_entries_list_text, format_statistics_text,
@@ -67,6 +68,11 @@ pub enum State {
         draft: DraftEntry,
         last_keyboard_msg_id: Option<i32>,
     },
+    Keywords {
+        draft: DraftEntry,
+        selected: BTreeSet<usize>,
+        last_keyboard_msg_id: Option<i32>,
+    },
     Description {
         draft: DraftEntry,
         last_keyboard_msg_id: Option<i32>,
@@ -82,6 +88,7 @@ impl State {
             | State::PartnerName { last_keyboard_msg_id, .. }
             | State::Location { last_keyboard_msg_id, .. }
             | State::Quality { last_keyboard_msg_id, .. }
+            | State::Keywords { last_keyboard_msg_id, .. }
             | State::Description { last_keyboard_msg_id, .. } => *last_keyboard_msg_id,
             State::Start => None,
         }
@@ -178,6 +185,85 @@ async fn edit_to_location_step(
     Ok(())
 }
 
+/// Prompt shown above the keyword selection keyboard.
+pub const KEYWORDS_PROMPT_TEXT: &str =
+    "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:";
+
+/// Hint sent when the user types text instead of using the keyword buttons.
+pub const KEYWORDS_TEXT_HINT: &str = "⚠️ <b>Bitte die Buttons verwenden!</b>\n\n\
+    Bitte wähle die Stichworte über die Buttons aus und tippe dann auf <b>➡️ Weiter</b>:";
+
+/// Alert shown when a keyword button is pressed but no keyword selection is active.
+pub const KEYWORDS_INACTIVE_ALERT: &str =
+    "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte starte mit /orgasmus neu.";
+
+/// Prompt shown above the description keyboard.
+pub const DESCRIPTION_PROMPT_TEXT: &str = "📝 Möchtest du noch eine Beschreibung hinzufügen? Schicke einfach eine Nachricht oder klicke auf Fertigstellen:";
+
+/// Parse a keyword toggle callback (e.g. "KW_TOGGLE_3") into a valid index.
+/// Returns `None` for malformed data or indices outside the shown keywords.
+pub fn parse_keyword_toggle_index(data: &str, keyword_count: usize) -> Option<usize> {
+    let idx = data
+        .strip_prefix(KEYWORD_TOGGLE_PREFIX)?
+        .parse::<usize>()
+        .ok()?;
+    (idx < keyword_count.min(MAX_KEYWORDS)).then_some(idx)
+}
+
+/// Return the selected keywords in configuration order, ignoring unknown indices.
+pub fn selected_keywords(keywords: &[String], selected: &BTreeSet<usize>) -> Vec<String> {
+    keywords
+        .iter()
+        .take(MAX_KEYWORDS)
+        .enumerate()
+        .filter(|(idx, _)| selected.contains(idx))
+        .map(|(_, keyword)| keyword.clone())
+        .collect()
+}
+
+/// Determine the step after the quality rating: the keyword selection if
+/// keywords are configured, otherwise directly the description step.
+pub fn state_after_quality(
+    draft: DraftEntry,
+    keywords: &[String],
+    last_keyboard_msg_id: Option<i32>,
+) -> State {
+    if keywords.is_empty() {
+        State::Description {
+            draft,
+            last_keyboard_msg_id,
+        }
+    } else {
+        State::Keywords {
+            draft,
+            selected: BTreeSet::new(),
+            last_keyboard_msg_id,
+        }
+    }
+}
+
+/// Edit the current message to show the description prompt/keyboard and update dialogue state.
+async fn edit_to_description_step(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    dialogue: &MyDialogue,
+    draft: DraftEntry,
+) -> HandlerResult {
+    bot.edit_message_text(chat_id, message_id, DESCRIPTION_PROMPT_TEXT)
+        .reply_markup(get_description_keyboard())
+        .await?;
+
+    dialogue
+        .update(State::Description {
+            draft,
+            last_keyboard_msg_id: Some(message_id.0),
+        })
+        .await?;
+
+    Ok(())
+}
+
 /// Resolve an indexed suggestion button callback (e.g. "LOC_IDX_0") against cached suggestions.
 pub fn resolve_suggestion_index(
     data: &str,
@@ -231,7 +317,8 @@ pub async fn handle_command(
                 <b>Befehle:</b>\n\
                 • <code>/orgasmus</code>: Startet die geführte Eingabe.\n\
                   - <b>Einfach:</b> Speichert sofort mit aktuellem Datum &amp; Uhrzeit.\n\
-                  - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10) und Notizen.\n\
+                  - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10), Stichworten und Notizen.\n\
+                  - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele vordefinierte Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
                   - In jedem Schritt kannst du mit <b>✅ Fertigstellen</b> vorzeitig speichern oder mit <b>❌ Abbruch</b> abbrechen.\n\n\
                 • <code>/liste</code> (oder <code>/letzte</code>): Zeigt die letzten 10 protokollierten Einträge an.\n\
                 • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an.\n\
@@ -368,17 +455,18 @@ async fn persist_entry_and_log(
         .to_string();
     let created_at = now.to_rfc3339();
 
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
         entry_type,
-        &timestamp,
-        draft.and_then(|d| d.company.as_deref()),
-        draft.and_then(|d| d.partner_name.as_deref()),
-        draft.and_then(|d| d.location.as_deref()),
-        draft.and_then(|d| d.quality),
-        draft.and_then(|d| d.description.as_deref()),
-        Some(&created_at),
-    )
+        timestamp: &timestamp,
+        company: draft.and_then(|d| d.company.as_deref()),
+        partner_name: draft.and_then(|d| d.partner_name.as_deref()),
+        location: draft.and_then(|d| d.location.as_deref()),
+        quality: draft.and_then(|d| d.quality),
+        keywords: draft.map(|d| d.keywords.as_slice()).unwrap_or_default(),
+        description: draft.and_then(|d| d.description.as_deref()),
+        created_at: Some(&created_at),
+    })
     .await?;
 
     let user_identifier = format_user_log_identifier(user, user_id);
@@ -399,7 +487,7 @@ async fn persist_draft_and_send_summary(
 ) -> HandlerResult {
     persist_entry_and_log(db, config, user, user_id, "detailed", Some(draft)).await?;
 
-    let summary = format_detailed_summary(draft);
+    let summary = format_detailed_summary(draft, !config.keywords.is_empty());
     bot.send_message(chat_id, summary)
         .parse_mode(ParseMode::Html)
         .await?;
@@ -613,6 +701,33 @@ pub async fn handle_location_message(
     Ok(())
 }
 
+/// Handle text message in State::Keywords: keywords are only selectable via buttons.
+pub async fn handle_keywords_message(
+    bot: Bot,
+    msg: Message,
+    dialogue: MyDialogue,
+    config: Arc<Config>,
+    (draft, selected, last_msg_id): (DraftEntry, BTreeSet<usize>, Option<i32>),
+) -> HandlerResult {
+    clear_previous_keyboard(&bot, msg.chat.id, last_msg_id).await;
+
+    let sent = bot
+        .send_message(msg.chat.id, KEYWORDS_TEXT_HINT)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(get_keywords_keyboard(&config.keywords, &selected))
+        .await?;
+
+    dialogue
+        .update(State::Keywords {
+            draft,
+            selected,
+            last_keyboard_msg_id: Some(sent.id.0),
+        })
+        .await?;
+
+    Ok(())
+}
+
 /// Handle text message in State::Description.
 pub async fn handle_description_message(
     bot: Bot,
@@ -704,6 +819,14 @@ pub async fn handle_callback_query(
         bot.answer_callback_query(q.id.clone()).await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let draft = match current_state {
+            State::Keywords {
+                mut draft,
+                selected,
+                ..
+            } => {
+                draft.keywords = selected_keywords(&config.keywords, &selected);
+                draft
+            }
             State::DateTime { draft, .. }
             | State::Company { draft, .. }
             | State::PartnerName { draft, .. }
@@ -719,7 +842,7 @@ pub async fn handle_callback_query(
         persist_entry_and_log(&db, &config, Some(&q.from), user_id, "detailed", Some(&draft))
             .await?;
 
-        let summary = format_detailed_summary(&draft);
+        let summary = format_detailed_summary(&draft, !config.keywords.is_empty());
         dialogue.exit().await?;
         bot.edit_message_text(chat_id, message_id, summary)
             .parse_mode(ParseMode::Html)
@@ -1004,22 +1127,86 @@ pub async fn handle_callback_query(
 
             draft.quality = Some(quality_val);
 
-            bot.edit_message_text(
-                chat_id,
-                message_id,
-                "📝 Möchtest du noch eine Beschreibung hinzufügen? Schicke einfach eine Nachricht oder klicke auf Fertigstellen:",
-            )
-            .reply_markup(get_description_keyboard())
-            .await?;
+            // Keyword selection follows only if keywords are configured
+            let next_state = state_after_quality(draft, &config.keywords, Some(message_id.0));
+            let (prompt, keyboard) = match &next_state {
+                State::Keywords { selected, .. } => (
+                    KEYWORDS_PROMPT_TEXT,
+                    get_keywords_keyboard(&config.keywords, selected),
+                ),
+                _ => (DESCRIPTION_PROMPT_TEXT, get_description_keyboard()),
+            };
 
-            dialogue
-                .update(State::Description {
-                    draft,
-                    last_keyboard_msg_id: Some(message_id.0),
-                })
+            bot.edit_message_text(chat_id, message_id, prompt)
+                .reply_markup(keyboard)
                 .await?;
+
+            dialogue.update(next_state).await?;
         }
         return Ok(());
+    }
+
+    // 13. Keywords: toggle a keyword selection
+    if data.starts_with(KEYWORD_TOGGLE_PREFIX) {
+        let current_state = dialogue.get().await?.unwrap_or_default();
+        let (draft, mut selected) = match current_state {
+            State::Keywords {
+                draft, selected, ..
+            } => (draft, selected),
+            _ => {
+                bot.answer_callback_query(q.id.clone())
+                    .text(KEYWORDS_INACTIVE_ALERT)
+                    .show_alert(true)
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        bot.answer_callback_query(q.id.clone()).await?;
+
+        let Some(idx) = parse_keyword_toggle_index(data, config.keywords.len()) else {
+            log::warn!("Keyword toggle callback out of bounds: {}", data);
+            return Ok(());
+        };
+
+        if !selected.remove(&idx) {
+            selected.insert(idx);
+        }
+
+        bot.edit_message_reply_markup(chat_id, message_id)
+            .reply_markup(get_keywords_keyboard(&config.keywords, &selected))
+            .await?;
+
+        dialogue
+            .update(State::Keywords {
+                draft,
+                selected,
+                last_keyboard_msg_id: Some(message_id.0),
+            })
+            .await?;
+        return Ok(());
+    }
+
+    // 14. Keywords: selection finished, continue with the description
+    if data == KEYWORDS_DONE {
+        let current_state = dialogue.get().await?.unwrap_or_default();
+        let (mut draft, selected) = match current_state {
+            State::Keywords {
+                draft, selected, ..
+            } => (draft, selected),
+            _ => {
+                bot.answer_callback_query(q.id.clone())
+                    .text(KEYWORDS_INACTIVE_ALERT)
+                    .show_alert(true)
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        bot.answer_callback_query(q.id.clone()).await?;
+        draft.keywords = selected_keywords(&config.keywords, &selected);
+
+        return edit_to_description_step(&bot, chat_id, message_id, &dialogue, draft).await;
     }
 
     // =========================================================================

@@ -1,4 +1,7 @@
 use orgasmus_tracker::database::{Database, DbError};
+use orgasmus_tracker::models::NewEntry;
+use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::SqlitePool;
 use tempfile::NamedTempFile;
 
 async fn create_test_db() -> (Database, NamedTempFile) {
@@ -14,7 +17,12 @@ async fn test_init_db() {
 
     // Verify tables exist by inserting directly
     let res = db
-        .add_entry(123, "simple", "2026-10-19 18:30", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 123,
+            entry_type: "simple",
+            timestamp: "2026-10-19 18:30",
+            ..Default::default()
+        })
         .await;
     assert!(res.is_ok());
 }
@@ -24,7 +32,12 @@ async fn test_add_simple_entry() {
     let (db, _tmp) = create_test_db().await;
 
     let id = db
-        .add_entry(100, "simple", "2026-10-19 18:30", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 100,
+            entry_type: "simple",
+            timestamp: "2026-10-19 18:30",
+            ..Default::default()
+        })
         .await
         .unwrap();
     assert!(id > 0);
@@ -46,17 +59,18 @@ async fn test_add_detailed_entry() {
     let (db, _tmp) = create_test_db().await;
 
     let id = db
-        .add_entry(
-            200,
-            "detailed",
-            "2026-10-19 20:00",
-            Some("Mit anderer Person"),
-            Some("Julia"),
-            Some("Nils"),
-            Some(9),
-            Some("Traumhaft schön!"),
-            Some("2026-10-19T20:01:00Z"),
-        )
+        .add_entry(NewEntry {
+            user_id: 200,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 20:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("Julia"),
+            location: Some("Nils"),
+            quality: Some(9),
+            description: Some("Traumhaft schön!"),
+            created_at: Some("2026-10-19T20:01:00Z"),
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -77,7 +91,12 @@ async fn test_invalid_type_raises_error() {
     let (db, _tmp) = create_test_db().await;
 
     let res = db
-        .add_entry(100, "invalid_type", "2026-10-19 12:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 100,
+            entry_type: "invalid_type",
+            timestamp: "2026-10-19 12:00",
+            ..Default::default()
+        })
         .await;
     assert!(matches!(res, Err(DbError::InvalidType(_))));
 }
@@ -87,12 +106,24 @@ async fn test_invalid_quality_raises_error() {
     let (db, _tmp) = create_test_db().await;
 
     let res_low = db
-        .add_entry(100, "detailed", "2026-10-19 12:00", None, None, None, Some(0), None, None)
+        .add_entry(NewEntry {
+            user_id: 100,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 12:00",
+            quality: Some(0),
+            ..Default::default()
+        })
         .await;
     assert!(matches!(res_low, Err(DbError::InvalidQuality(0))));
 
     let res_high = db
-        .add_entry(100, "detailed", "2026-10-19 12:00", None, None, None, Some(11), None, None)
+        .add_entry(NewEntry {
+            user_id: 100,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 12:00",
+            quality: Some(11),
+            ..Default::default()
+        })
         .await;
     assert!(matches!(res_high, Err(DbError::InvalidQuality(11))));
 }
@@ -102,17 +133,12 @@ async fn test_get_last_entries_ordering_and_limit() {
     let (db, _tmp) = create_test_db().await;
 
     for i in 1..=5 {
-        db.add_entry(
-            300,
-            "simple",
-            &format!("2026-10-19 1{}:00", i),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        db.add_entry(NewEntry {
+            user_id: 300,
+            entry_type: "simple",
+            timestamp: &format!("2026-10-19 1{}:00", i),
+            ..Default::default()
+        })
         .await
         .unwrap();
     }
@@ -129,12 +155,22 @@ async fn test_isolation_between_users() {
     let (db, _tmp) = create_test_db().await;
 
     let id_a = db
-        .add_entry(111, "simple", "2026-10-19 10:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 111,
+            entry_type: "simple",
+            timestamp: "2026-10-19 10:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
 
     let id_b = db
-        .add_entry(222, "simple", "2026-10-19 11:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 222,
+            entry_type: "simple",
+            timestamp: "2026-10-19 11:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -152,7 +188,12 @@ async fn test_delete_entry() {
     let (db, _tmp) = create_test_db().await;
 
     let id = db
-        .add_entry(400, "simple", "2026-10-19 12:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 400,
+            entry_type: "simple",
+            timestamp: "2026-10-19 12:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -179,15 +220,30 @@ async fn test_delete_entries_batch() {
     let (db, _tmp) = create_test_db().await;
 
     let id1 = db
-        .add_entry(600, "simple", "2026-10-19 10:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 600,
+            entry_type: "simple",
+            timestamp: "2026-10-19 10:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
     let id2 = db
-        .add_entry(600, "simple", "2026-10-19 11:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 600,
+            entry_type: "simple",
+            timestamp: "2026-10-19 11:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
     let id3 = db
-        .add_entry(600, "simple", "2026-10-19 12:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 600,
+            entry_type: "simple",
+            timestamp: "2026-10-19 12:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -204,11 +260,21 @@ async fn test_delete_entries_isolation() {
     let (db, _tmp) = create_test_db().await;
 
     let id_a = db
-        .add_entry(700, "simple", "2026-10-19 10:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 700,
+            entry_type: "simple",
+            timestamp: "2026-10-19 10:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
     let id_b = db
-        .add_entry(800, "simple", "2026-10-19 11:00", None, None, None, None, None, None)
+        .add_entry(NewEntry {
+            user_id: 800,
+            entry_type: "simple",
+            timestamp: "2026-10-19 11:00",
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -229,20 +295,40 @@ async fn test_get_all_entries() {
     assert!(empty.is_empty());
 
     // Insert entries out of chronological order
-    db.add_entry(100, "simple", "2026-10-19 12:00", None, None, None, None, None, None)
-        .await
-        .unwrap();
-    db.add_entry(100, "simple", "2026-10-18 09:00", None, None, None, None, None, None)
-        .await
-        .unwrap();
-    db.add_entry(100, "simple", "2026-10-20 15:30", None, None, None, None, None, None)
-        .await
-        .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 100,
+        entry_type: "simple",
+        timestamp: "2026-10-19 12:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 100,
+        entry_type: "simple",
+        timestamp: "2026-10-18 09:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 100,
+        entry_type: "simple",
+        timestamp: "2026-10-20 15:30",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Another user's entry
-    db.add_entry(200, "simple", "2026-10-19 14:00", None, None, None, None, None, None)
-        .await
-        .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 200,
+        entry_type: "simple",
+        timestamp: "2026-10-19 14:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let entries = db.get_all_entries(100).await.unwrap();
     assert_eq!(entries.len(), 3);
@@ -281,122 +367,100 @@ async fn test_get_statistics_aggregation() {
     let user_id = 12345;
 
     // Entry 1: Today (within 7 days, 30 days, current year, last 365 days) - Alone, quality 8
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2026-10-20 10:00",
-        Some("Alleine"),
-        None,
-        Some("Nils"),
-        Some(8),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2026-10-20 10:00",
+        company: Some("Alleine"),
+        location: Some("Nils"),
+        quality: Some(8),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 2: 5 days ago (within 7 days, 30 days, current year, last 365 days) - Partner, quality 9
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2026-10-15 14:00",
-        Some("Mit anderer Person"),
-        Some("Alex"),
-        Some("Mika"),
-        Some(9),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2026-10-15 14:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Alex"),
+        location: Some("Mika"),
+        quality: Some(9),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 3: 15 days ago (within 30 days, current year, last 365 days; not 7 days) - Simple, no quality
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "simple",
-        "2026-10-05 08:30",
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
+        entry_type: "simple",
+        timestamp: "2026-10-05 08:30",
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 4: 60 days ago (current year, last 365 days; not 30 days) - Partner, quality 7
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2026-08-20 22:00",
-        Some("Mit anderer Person"),
-        Some("Sam"),
-        Some("Hotel"),
-        Some(7),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2026-08-20 22:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sam"),
+        location: Some("Hotel"),
+        quality: Some(7),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 5: Previous calendar year (2025-11-15, within last 365 days and previous_year) - Alone, quality 10
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2025-11-15 19:00",
-        Some("Alleine"),
-        None,
-        None,
-        Some(10),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2025-11-15 19:00",
+        company: Some("Alleine"),
+        quality: Some(10),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 6: Previous year but > 365 days ago (2025-05-01, previous year; NOT last 365 days) - Simple
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "simple",
-        "2025-05-01 12:00",
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
+        entry_type: "simple",
+        timestamp: "2025-05-01 12:00",
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Entry 7: 2024 (two years ago - only in total_count) - Partner, quality 6
-    db.add_entry(
+    db.add_entry(NewEntry {
         user_id,
-        "detailed",
-        "2024-06-01 12:00",
-        Some("Mit anderer Person"),
-        Some("Sam"),
-        None,
-        Some(6),
-        None,
-        None,
-    )
+        entry_type: "detailed",
+        timestamp: "2024-06-01 12:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sam"),
+        quality: Some(6),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
     // Different user entry (must be completely ignored)
-    db.add_entry(
-        99999,
-        "detailed",
-        "2026-10-20 11:00",
-        Some("Alleine"),
-        None,
-        None,
-        Some(1),
-        None,
-        None,
-    )
+    db.add_entry(NewEntry {
+        user_id: 99999,
+        entry_type: "detailed",
+        timestamp: "2026-10-20 11:00",
+        company: Some("Alleine"),
+        quality: Some(1),
+        ..Default::default()
+    })
     .await
     .unwrap();
 
@@ -467,20 +531,20 @@ async fn test_migration_adds_location_column() {
     let entries = db.get_last_entries(1, 10).await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].location, None);
+    // The keywords column is migrated in the same run
+    assert_eq!(entries[0].keywords, None);
 
     // Insert new entry with location
     let new_id = db
-        .add_entry(
-            1,
-            "detailed",
-            "2026-10-20 10:00",
-            Some("Alleine"),
-            None,
-            Some("Nils"),
-            Some(9),
-            None,
-            None,
-        )
+        .add_entry(NewEntry {
+            user_id: 1,
+            entry_type: "detailed",
+            timestamp: "2026-10-20 10:00",
+            company: Some("Alleine"),
+            location: Some("Nils"),
+            quality: Some(9),
+            ..Default::default()
+        })
         .await
         .unwrap();
 
@@ -498,11 +562,46 @@ async fn test_statistics_streaks() {
     // User 1: Active streak ending today (2026-10-18, 2026-10-19, 2026-10-20)
     // Multiple entries on 2026-10-19 and 2026-10-20 to ensure deduplication works
     let user_active_today = 101;
-    db.add_entry(user_active_today, "simple", "2026-10-18 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_active_today, "simple", "2026-10-19 09:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_active_today, "simple", "2026-10-19 21:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_active_today, "simple", "2026-10-20 08:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_active_today, "simple", "2026-10-20 14:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_today,
+        entry_type: "simple",
+        timestamp: "2026-10-18 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_today,
+        entry_type: "simple",
+        timestamp: "2026-10-19 09:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_today,
+        entry_type: "simple",
+        timestamp: "2026-10-19 21:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_today,
+        entry_type: "simple",
+        timestamp: "2026-10-20 08:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_today,
+        entry_type: "simple",
+        timestamp: "2026-10-20 14:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats1 = db.get_statistics_at(user_active_today, now).await.unwrap();
     assert_eq!(stats1.current_streak_days, 3);
@@ -511,8 +610,22 @@ async fn test_statistics_streaks() {
 
     // User 2: Active streak ending yesterday (2026-10-18, 2026-10-19; none today)
     let user_active_yesterday = 102;
-    db.add_entry(user_active_yesterday, "simple", "2026-10-18 12:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_active_yesterday, "simple", "2026-10-19 18:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_yesterday,
+        entry_type: "simple",
+        timestamp: "2026-10-18 12:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_active_yesterday,
+        entry_type: "simple",
+        timestamp: "2026-10-19 18:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats2 = db.get_statistics_at(user_active_yesterday, now).await.unwrap();
     assert_eq!(stats2.current_streak_days, 2);
@@ -521,12 +634,54 @@ async fn test_statistics_streaks() {
 
     // User 3: Broken streak (last entry 2 days ago: 2026-10-18; longer streak in past: 2026-10-10, 11, 12, 13 = 4 days)
     let user_broken = 103;
-    db.add_entry(user_broken, "simple", "2026-10-10 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_broken, "simple", "2026-10-11 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_broken, "simple", "2026-10-12 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_broken, "simple", "2026-10-13 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_broken, "simple", "2026-10-17 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_broken, "simple", "2026-10-18 10:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-10 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-11 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-12 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-13 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-17 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_broken,
+        entry_type: "simple",
+        timestamp: "2026-10-18 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats3 = db.get_statistics_at(user_broken, now).await.unwrap();
     assert_eq!(stats3.current_streak_days, 0); // Broken (last was 2 days ago)
@@ -546,14 +701,35 @@ async fn test_statistics_intervals_and_gaps() {
     assert_eq!(stats0.avg_days_between, None);
 
     // 1 entry
-    db.add_entry(301, "simple", "2026-10-20 10:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: 301,
+        entry_type: "simple",
+        timestamp: "2026-10-20 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let stats1 = db.get_statistics_at(301, now).await.unwrap();
     assert_eq!(stats1.longest_gap_days, None);
     assert_eq!(stats1.avg_days_between, None);
 
     // 2 entries on the same day (gap is 0, avg_days_between is 8 hours / 24 hours = 0.3 days)
-    db.add_entry(302, "simple", "2026-10-20 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(302, "simple", "2026-10-20 18:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: 302,
+        entry_type: "simple",
+        timestamp: "2026-10-20 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 302,
+        entry_type: "simple",
+        timestamp: "2026-10-20 18:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let stats2 = db.get_statistics_at(302, now).await.unwrap();
     assert_eq!(stats2.longest_gap_days, Some(0));
     assert_eq!(stats2.avg_days_between, Some(0.3));
@@ -563,9 +739,30 @@ async fn test_statistics_intervals_and_gaps() {
     // 2026-10-05 12:00 (gap: 4 days)
     // 2026-10-06 12:00 (gap: 1 day)
     // Total duration: 5 days. (n - 1) = 2. avg = 2.5 days. Max gap = 4 days.
-    db.add_entry(303, "simple", "2026-10-01 12:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(303, "simple", "2026-10-05 12:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(303, "simple", "2026-10-06 12:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: 303,
+        entry_type: "simple",
+        timestamp: "2026-10-01 12:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 303,
+        entry_type: "simple",
+        timestamp: "2026-10-05 12:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id: 303,
+        entry_type: "simple",
+        timestamp: "2026-10-06 12:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let stats3 = db.get_statistics_at(303, now).await.unwrap();
     assert_eq!(stats3.longest_gap_days, Some(4));
     assert_eq!(stats3.avg_days_between, Some(2.5));
@@ -584,22 +781,120 @@ async fn test_statistics_top_locations_and_partners() {
     // "Beach": 2 entries, qualities: 7, 7 -> avg = 7.0
     // "Cabin": 1 entry, quality: 10 -> avg = 10.0 (should not be in top 3)
     // Empty & whitespace locations: should be ignored
-    db.add_entry(user_id, "detailed", "2026-10-01 10:00", None, None, Some("Home"), Some(8), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-02 10:00", None, None, Some("Home"), Some(9), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-03 10:00", None, None, Some("  Home  "), Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 10:00",
+        location: Some("Home"),
+        quality: Some(8),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-02 10:00",
+        location: Some("Home"),
+        quality: Some(9),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-03 10:00",
+        location: Some("  Home  "),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-04 10:00", None, None, Some("Hotel"), Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-05 10:00", None, None, Some("Hotel"), Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        location: Some("Hotel"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        location: Some("Hotel"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-06 10:00", None, None, Some("Beach"), Some(7), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-07 10:00", None, None, Some("Beach"), Some(7), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-06 10:00",
+        location: Some("Beach"),
+        quality: Some(7),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-07 10:00",
+        location: Some("Beach"),
+        quality: Some(7),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-08 10:00", None, None, Some("Cabin"), Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-08 10:00",
+        location: Some("Cabin"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Ignored locations:
-    db.add_entry(user_id, "detailed", "2026-10-09 10:00", None, None, None, Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-10 10:00", None, None, Some(""), Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-11 10:00", None, None, Some("   "), Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-09 10:00",
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-10 10:00",
+        location: Some(""),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-11 10:00",
+        location: Some("   "),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Top Partners:
     // "Julia": 3 entries with company = 'Mit anderer Person', qualities: 9, 9, None -> avg = 9.0
@@ -608,23 +903,141 @@ async fn test_statistics_top_locations_and_partners() {
     // "Mika": 1 entry with company = 'Mit anderer Person' -> not in top 3
     // "Emma": company = 'Alleine' -> MUST NOT BE INCLUDED!
     // Empty partner name -> ignored
-    db.add_entry(user_id, "detailed", "2026-10-01 10:00", Some("Mit anderer Person"), Some("Julia"), None, Some(9), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-02 10:00", Some("Mit anderer Person"), Some(" Julia "), None, Some(9), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-03 10:00", Some("Mit anderer Person"), Some("Julia"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Julia"),
+        quality: Some(9),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-02 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some(" Julia "),
+        quality: Some(9),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-03 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Julia"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-04 10:00", Some("Mit anderer Person"), Some("Sarah"), None, Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-05 10:00", Some("Mit anderer Person"), Some("Sarah"), None, Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sarah"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sarah"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-06 10:00", Some("Mit anderer Person"), Some("Alex"), None, Some(8), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-07 10:00", Some("Mit anderer Person"), Some("Alex"), None, Some(8), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-06 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Alex"),
+        quality: Some(8),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-07 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Alex"),
+        quality: Some(8),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
-    db.add_entry(user_id, "detailed", "2026-10-08 10:00", Some("Mit anderer Person"), Some("Mika"), None, Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-08 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Mika"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Ignored partner entries:
-    db.add_entry(user_id, "detailed", "2026-10-09 10:00", Some("Alleine"), Some("Emma"), None, Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-10 10:00", Some("Mit anderer Person"), None, None, Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-11 10:00", Some("Mit anderer Person"), Some(""), None, Some(10), None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-12 10:00", Some("Mit anderer Person"), Some("   "), None, Some(10), None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-09 10:00",
+        company: Some("Alleine"),
+        partner_name: Some("Emma"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-10 10:00",
+        company: Some("Mit anderer Person"),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-11 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some(""),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-12 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("   "),
+        quality: Some(10),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats = db.get_statistics_at(user_id, now).await.unwrap();
 
@@ -668,19 +1081,54 @@ async fn test_statistics_time_patterns_and_weekdays() {
     // 2026-10-21 is a Wednesday
 
     // Night: 00:00 - 05:59 -> 02:30 (Monday)
-    db.add_entry(user_id, "simple", "2026-10-19 02:30", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-19 02:30",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Morning: 06:00 - 11:59 -> 08:15 (Monday)
-    db.add_entry(user_id, "simple", "2026-10-19 08:15", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-19 08:15",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Afternoon: 12:00 - 17:59 -> 14:00 (Wednesday)
-    db.add_entry(user_id, "simple", "2026-10-21 14:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-21 14:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Evening: 18:00 - 23:59 -> 20:45 (Wednesday)
-    db.add_entry(user_id, "simple", "2026-10-21 20:45", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-21 20:45",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // Test RFC3339 timestamp parsing fallback: 2026-10-19 19:00:00 UTC = 2026-10-19 21:00:00 CEST (Monday, Evening)
-    db.add_entry(user_id, "simple", "2026-10-19T19:00:00Z", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-19T19:00:00Z",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats = db.get_statistics_at(user_id, now).await.unwrap();
 
@@ -702,10 +1150,38 @@ async fn test_statistics_weekday_tie_breaking() {
 
     // Tie between Tuesday (2026-10-20) and Friday (2026-10-23): each 2 entries
     // Earlier day in the week (Dienstag) must win!
-    db.add_entry(user_id, "simple", "2026-10-20 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "simple", "2026-10-20 18:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "simple", "2026-10-23 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "simple", "2026-10-23 18:00", None, None, None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-20 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-20 18:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-23 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "simple",
+        timestamp: "2026-10-23 18:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let stats = db.get_statistics_at(user_id, now).await.unwrap();
     assert_eq!(stats.most_active_weekday, Some(("Dienstag".to_string(), 2)));
@@ -720,28 +1196,123 @@ async fn test_get_top_locations_aggregation_tiebreaker_and_limit() {
     assert!(db.get_top_locations(user_id, 4).await.unwrap().is_empty());
 
     // Null, empty, whitespace-only locations must be ignored
-    db.add_entry(user_id, "detailed", "2026-10-01 10:00", None, None, None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-01 11:00", None, None, Some(""), None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-01 12:00", None, None, Some("   "), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 10:00",
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 11:00",
+        location: Some(""),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 12:00",
+        location: Some("   "),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Zuhause": 3 entries (whitespace trimmed and grouped)
-    db.add_entry(user_id, "detailed", "2026-10-02 10:00", None, None, Some("Zuhause"), None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-03 10:00", None, None, Some("  Zuhause "), None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-04 10:00", None, None, Some("Zuhause"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-02 10:00",
+        location: Some("Zuhause"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-03 10:00",
+        location: Some("  Zuhause "),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        location: Some("Zuhause"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Hotel": 2 entries (older max timestamp: 2026-10-06)
-    db.add_entry(user_id, "detailed", "2026-10-05 10:00", None, None, Some("Hotel"), None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-06 10:00", None, None, Some("Hotel"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        location: Some("Hotel"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-06 10:00",
+        location: Some("Hotel"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Strand": 2 entries (newer max timestamp: 2026-10-08 -> wins tiebreaker over Hotel)
-    db.add_entry(user_id, "detailed", "2026-10-07 10:00", None, None, Some("Strand"), None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-08 10:00", None, None, Some("Strand"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-07 10:00",
+        location: Some("Strand"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-08 10:00",
+        location: Some("Strand"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Auto": 1 entry (2026-10-09)
-    db.add_entry(user_id, "detailed", "2026-10-09 10:00", None, None, Some("Auto"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-09 10:00",
+        location: Some("Auto"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Wald": 1 entry (2026-10-10 -> wins tiebreaker over Auto)
-    db.add_entry(user_id, "detailed", "2026-10-10 10:00", None, None, Some("Wald"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-10 10:00",
+        location: Some("Wald"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let top4 = db.get_top_locations(user_id, 4).await.unwrap();
     assert_eq!(top4, vec!["Zuhause", "Strand", "Hotel", "Wald"]);
@@ -761,29 +1332,145 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
     assert!(db.get_top_partners(user_id, 4).await.unwrap().is_empty());
 
     // Ignored: NULL, empty, whitespace, and company='Alleine'
-    db.add_entry(user_id, "detailed", "2026-10-01 10:00", Some("Mit anderer Person"), None, None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-01 11:00", Some("Mit anderer Person"), Some(""), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-01 12:00", Some("Mit anderer Person"), Some("   "), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-01 13:00", Some("Alleine"), Some("Ignoriert"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 10:00",
+        company: Some("Mit anderer Person"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 11:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some(""),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 12:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("   "),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-01 13:00",
+        company: Some("Alleine"),
+        partner_name: Some("Ignoriert"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Julia": 3 entries
-    db.add_entry(user_id, "detailed", "2026-10-02 10:00", Some("Mit anderer Person"), Some("Julia"), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-03 10:00", Some("Mit anderer Person"), Some(" Julia "), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-04 10:00", Some("Mit anderer Person"), Some("Julia"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-02 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Julia"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-03 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some(" Julia "),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-04 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Julia"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Alex": 2 entries (2026-10-05)
-    db.add_entry(user_id, "detailed", "2026-10-05 09:00", Some("Mit anderer Person"), Some("Alex"), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-05 10:00", Some("Mit anderer Person"), Some("Alex"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 09:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Alex"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-05 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Alex"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Sam": 2 entries (2026-10-07 -> newer than Alex)
-    db.add_entry(user_id, "detailed", "2026-10-06 10:00", Some("Mit anderer Person"), Some("Sam"), None, None, None, None).await.unwrap();
-    db.add_entry(user_id, "detailed", "2026-10-07 10:00", Some("Mit anderer Person"), Some("Sam"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-06 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sam"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-07 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Sam"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Mika": 1 entry (2026-10-08)
-    db.add_entry(user_id, "detailed", "2026-10-08 10:00", Some("Mit anderer Person"), Some("Mika"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-08 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Mika"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // "Lukas": 1 entry (2026-10-09 -> newer than Mika)
-    db.add_entry(user_id, "detailed", "2026-10-09 10:00", Some("Mit anderer Person"), Some("Lukas"), None, None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp: "2026-10-09 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("Lukas"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let top4 = db.get_top_partners(user_id, 4).await.unwrap();
     assert_eq!(top4, vec!["Julia", "Sam", "Alex", "Lukas"]);
@@ -803,16 +1490,56 @@ async fn test_top_suggestions_strict_multi_user_isolation() {
 
     // User A records
     for _ in 0..3 {
-        db.add_entry(user_a, "detailed", "2026-10-10 10:00", Some("Mit anderer Person"), Some("PartnerA1"), Some("OrtA1"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: "2026-10-10 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("PartnerA1"),
+            location: Some("OrtA1"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
-    db.add_entry(user_a, "detailed", "2026-10-11 10:00", Some("Mit anderer Person"), Some("PartnerA2"), Some("OrtA2"), None, None, None).await.unwrap();
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: "2026-10-11 10:00",
+        company: Some("Mit anderer Person"),
+        partner_name: Some("PartnerA2"),
+        location: Some("OrtA2"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     // User B records (higher frequency so any missing WHERE user_id = ? would leak User B's items first)
     for _ in 0..10 {
-        db.add_entry(user_b, "detailed", "2026-10-12 10:00", Some("Mit anderer Person"), Some("PartnerB1"), Some("OrtB1"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_b,
+            entry_type: "detailed",
+            timestamp: "2026-10-12 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("PartnerB1"),
+            location: Some("OrtB1"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for _ in 0..5 {
-        db.add_entry(user_b, "detailed", "2026-10-13 10:00", Some("Mit anderer Person"), Some("PartnerB2"), Some("OrtB2"), None, None, None).await.unwrap();
+        db.add_entry(NewEntry {
+            user_id: user_b,
+            entry_type: "detailed",
+            timestamp: "2026-10-13 10:00",
+            company: Some("Mit anderer Person"),
+            partner_name: Some("PartnerB2"),
+            location: Some("OrtB2"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
 
     let locs_a = db.get_top_locations(user_a, 4).await.unwrap();
@@ -910,3 +1637,186 @@ async fn test_non_destructive_migration_preserves_existing_records_and_creates_i
     assert!(idx_names.contains(&"idx_entries_user_partner".to_string()));
 }
 
+/// In-memory SQLite pool. A single connection keeps all queries on the same database.
+async fn memory_pool() -> SqlitePool {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap()
+}
+
+async fn create_memory_db() -> Database {
+    let db = Database::from_pool(memory_pool().await);
+    db.init_db().await.unwrap();
+    db
+}
+
+async fn entries_column_names(pool: &SqlitePool) -> Vec<String> {
+    use sqlx::Row;
+
+    sqlx::query("PRAGMA table_info(entries);")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("name"))
+        .collect()
+}
+
+#[tokio::test]
+async fn test_add_entry_with_keywords_round_trip() {
+    let db = create_memory_db().await;
+    let keywords = vec!["Entspannt".to_string(), "Romantisch".to_string()];
+
+    let id = db
+        .add_entry(NewEntry {
+            user_id: 900,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 20:00",
+            company: Some("Alleine"),
+            quality: Some(8),
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let entry = db.get_entry_by_id(id, 900).await.unwrap().unwrap();
+    assert_eq!(entry.keywords.as_deref(), Some("Entspannt, Romantisch"));
+    assert_eq!(entry.quality, Some(8));
+
+    // get_last_entries and get_all_entries select the keywords column as well
+    let last = db.get_last_entries(900, 10).await.unwrap();
+    assert_eq!(last[0].keywords.as_deref(), Some("Entspannt, Romantisch"));
+    let all = db.get_all_entries(900).await.unwrap();
+    assert_eq!(all[0].keywords.as_deref(), Some("Entspannt, Romantisch"));
+}
+
+#[tokio::test]
+async fn test_add_entry_without_keywords_stores_null() {
+    let db = create_memory_db().await;
+
+    let id = db
+        .add_entry(NewEntry {
+            user_id: 901,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 20:00",
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let entry = db.get_entry_by_id(id, 901).await.unwrap().unwrap();
+    assert_eq!(entry.keywords, None);
+
+    // Stored as SQL NULL, not as an empty string
+    let is_null: i64 = sqlx::query_scalar("SELECT keywords IS NULL FROM entries WHERE id = ?;")
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(is_null, 1);
+
+    // A selection containing only blank items is stored as NULL too
+    let blank = vec!["   ".to_string()];
+    let blank_id = db
+        .add_entry(NewEntry {
+            user_id: 901,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 21:00",
+            keywords: &blank,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let blank_entry = db.get_entry_by_id(blank_id, 901).await.unwrap().unwrap();
+    assert_eq!(blank_entry.keywords, None);
+}
+
+#[tokio::test]
+async fn test_migration_adds_keywords_column_and_init_db_is_idempotent() {
+    let pool = memory_pool().await;
+
+    // Simulate a v1.1 database: location column present, keywords column missing
+    sqlx::query(
+        r#"
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            company TEXT NULL,
+            partner_name TEXT NULL,
+            location TEXT NULL,
+            quality INTEGER NULL,
+            description TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        r#"
+        INSERT INTO entries (user_id, type, timestamp, company, partner_name, location, quality, description, created_at)
+        VALUES (7, 'detailed', '2026-10-01 10:00', 'Alleine', NULL, 'Zuhause', 8, 'Alt', '2026-10-01T10:00:00Z');
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(!entries_column_names(&pool)
+        .await
+        .contains(&"keywords".to_string()));
+
+    let db = Database::from_pool(pool);
+    db.init_db().await.unwrap();
+
+    let columns = entries_column_names(db.pool()).await;
+    assert_eq!(columns.iter().filter(|c| *c == "keywords").count(), 1);
+
+    // The existing row is intact and reads back with keywords == None
+    let entries = db.get_all_entries(7).await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].keywords, None);
+    assert_eq!(entries[0].location.as_deref(), Some("Zuhause"));
+    assert_eq!(entries[0].quality, Some(8));
+    assert_eq!(entries[0].description.as_deref(), Some("Alt"));
+
+    // Running init_db() a second time changes nothing
+    db.init_db().await.unwrap();
+    assert_eq!(entries_column_names(db.pool()).await, columns);
+    assert_eq!(db.get_all_entries(7).await.unwrap(), entries);
+
+    // New entries with keywords work on the migrated table
+    let keywords = vec!["Spontan".to_string()];
+    let new_id = db
+        .add_entry(NewEntry {
+            user_id: 7,
+            entry_type: "detailed",
+            timestamp: "2026-10-02 10:00",
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let fetched = db.get_entry_by_id(new_id, 7).await.unwrap().unwrap();
+    assert_eq!(fetched.keywords.as_deref(), Some("Spontan"));
+}
+
+#[tokio::test]
+async fn test_init_db_idempotent_on_fresh_database() {
+    let db = create_memory_db().await;
+    db.init_db().await.unwrap();
+    db.init_db().await.unwrap();
+
+    let columns = entries_column_names(db.pool()).await;
+    assert_eq!(columns.iter().filter(|c| *c == "keywords").count(), 1);
+    assert_eq!(columns.iter().filter(|c| *c == "location").count(), 1);
+}

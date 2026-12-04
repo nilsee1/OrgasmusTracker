@@ -14,7 +14,8 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
   - Alle Daten verbleiben lokal in deiner eigenen SQLite-Datenbank (keine Drittanbieter-Cloud, kein externes Tracking).
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
-  - **📝 Ausführlicher Modus:** Erfasst schrittweise Datum/Uhrzeit (mit Schnellauswahl *Jetzt* und Zukunftsvalidierung), Begleitung (*Alleine* oder *Mit anderer Person* + Name mit Längenprüfung), Qualität (Skala *1 bis 10*) und Notizen (max. 300 Zeichen).
+  - **📝 Ausführlicher Modus:** Erfasst schrittweise Datum/Uhrzeit (mit Schnellauswahl *Jetzt* und Zukunftsvalidierung), Begleitung (*Alleine* oder *Mit anderer Person* + Name mit Längenprüfung), Qualität (Skala *1 bis 10*), Stichworte und Notizen (max. 300 Zeichen).
+  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt.
   - **Globale Navigation:** In jedem Schritt stehen `✅ Fertigstellen` (speichert alle bisherigen Angaben) und `❌ Abbruch` (verwirft den Entwurf) bereit.
   - **Saubere UI:** Vorherige Inline-Keyboards werden bei Texteingaben automatisch entfernt.
 - **📜 Verlauf, Historie & Löschen (`/liste` oder `/letzte`):**
@@ -53,6 +54,7 @@ Die SQLite-Tabelle wird beim Start automatisch initialisiert:
 | `company` | `TEXT NULL` | `'Alleine'` oder `'Mit anderer Person'` |
 | `partner_name` | `TEXT NULL` | Name der Begleitung |
 | `quality` | `INTEGER NULL` | Bewertung von `1` bis `10` |
+| `keywords` | `TEXT NULL` | Ausgewählte Stichworte, mit `", "` verbunden (`NULL`, wenn keine) |
 | `description` | `TEXT NULL` | Optionale Notiz/Beschreibung |
 | `created_at` | `TEXT NOT NULL` | ISO-8601 Zeitstempel der Erstellung |
 
@@ -106,9 +108,14 @@ DB_PATH=/app/data/tracker.db
 # Zeitzone (Standard: Europe/Berlin)
 TZ=Europe/Berlin
 
+# Stichworte für den ausführlichen Modus (optional, kommagetrennt)
+KEYWORDS=Entspannt,Intensiv,Spontan,Romantisch,Morgens
+
 # Log-Level (Standard: info)
 RUST_LOG=info
 ```
+
+**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 32 Zeichen lang sein. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
 
 ---
 

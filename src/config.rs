@@ -5,6 +5,8 @@ use std::env;
 use std::str::FromStr;
 use thiserror::Error;
 
+use crate::models::{MAX_KEYWORDS, MAX_KEYWORD_LENGTH};
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("TELEGRAM_BOT_TOKEN ist nicht gesetzt oder leer. Bitte in der .env angeben.")]
@@ -17,6 +19,7 @@ pub struct Config {
     pub allowed_user_ids: HashSet<i64>,
     pub db_path: String,
     pub timezone: chrono_tz::Tz,
+    pub keywords: Vec<String>,
 }
 
 impl Config {
@@ -50,11 +53,15 @@ impl Config {
             chrono_tz::Europe::Berlin
         });
 
+        let raw_keywords = env::var("KEYWORDS").unwrap_or_default();
+        let keywords = parse_keywords(&raw_keywords);
+
         Ok(Self {
             bot_token,
             allowed_user_ids,
             db_path,
             timezone,
+            keywords,
         })
     }
 
@@ -85,6 +92,57 @@ impl Config {
     pub fn is_user_allowed(&self, user_id: i64) -> bool {
         self.allowed_user_ids.contains(&user_id)
     }
+}
+
+/// Parse the comma-separated `KEYWORDS` list into the selectable keywords.
+///
+/// Items are trimmed and empty items dropped. Duplicates are removed
+/// case-insensitively, keeping the first occurrence and the original order.
+/// Items longer than `MAX_KEYWORD_LENGTH` characters are skipped, and at most
+/// `MAX_KEYWORDS` items are kept; both cases log a warning.
+pub fn parse_keywords(raw: &str) -> Vec<String> {
+    let mut keywords: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ignored_over_limit: Vec<&str> = Vec::new();
+
+    for item in raw.split(',') {
+        let cleaned = item.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let length = cleaned.chars().count();
+        if length > MAX_KEYWORD_LENGTH {
+            log::warn!(
+                "Stichwort in KEYWORDS ignoriert, da es länger als {} Zeichen ist ({} Zeichen): '{}'",
+                MAX_KEYWORD_LENGTH,
+                length,
+                cleaned
+            );
+            continue;
+        }
+
+        if !seen.insert(cleaned.to_lowercase()) {
+            continue;
+        }
+
+        if keywords.len() >= MAX_KEYWORDS {
+            ignored_over_limit.push(cleaned);
+            continue;
+        }
+
+        keywords.push(cleaned.to_string());
+    }
+
+    if !ignored_over_limit.is_empty() {
+        log::warn!(
+            "KEYWORDS enthält mehr als {} Stichworte. Folgende werden ignoriert: {}",
+            MAX_KEYWORDS,
+            ignored_over_limit.join(", ")
+        );
+    }
+
+    keywords
 }
 
 /// Resolve the build/runtime commit SHA, preferring non-placeholder runtime
