@@ -4,11 +4,12 @@ use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     confirmed_delete_ids, draft_for_finish, format_user_log_fields, format_user_log_identifier,
-    get_location_prompt_text, get_partner_name_prompt_text, is_current_keyboard,
-    parse_keyword_toggle_index, prepare_location_step, prepare_partner_step,
+    get_location_prompt_text, get_partner_name_prompt_text, is_allowed_chat_type,
+    is_bot_added_to_group, is_callback_from_allowed_chat, is_command_for_this_bot,
+    is_current_keyboard, parse_keyword_toggle_index, prepare_location_step, prepare_partner_step,
     resolve_suggestion_index, restored_delete_selection, selected_keywords, state_after_quality,
-    Command, State, DELETE_CONFIRM_INACTIVE_ALERT, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
-    KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
+    Command, State, DELETE_CONFIRM_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_INACTIVE_ALERT,
+    KEYWORDS_PROMPT_TEXT, KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
     ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
@@ -19,7 +20,8 @@ use orgasmus_tracker::models::{
     MAX_PARTNER_NAME_LENGTH,
 };
 use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
-use teloxide::types::InlineKeyboardButtonKind;
+use serde_json::{json, Value};
+use teloxide::types::{CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButtonKind};
 use teloxide::utils::command::BotCommands;
 use tempfile::NamedTempFile;
 
@@ -1030,4 +1032,221 @@ fn test_state_delete_confirm_serde_round_trip() {
     let json = serde_json::to_string(&state).unwrap();
     let restored: State = serde_json::from_str(&json).unwrap();
     assert_eq!(restored, state);
+}
+
+// =============================================================================
+// Private-chat guard
+// =============================================================================
+
+fn private_chat() -> Value {
+    json!({"id": 4242, "type": "private", "first_name": "Nutzer"})
+}
+
+fn group_chat() -> Value {
+    json!({"id": -4711, "type": "group", "title": "Gruppe"})
+}
+
+fn supergroup_chat() -> Value {
+    json!({"id": -1001234567890_i64, "type": "supergroup", "title": "Supergruppe"})
+}
+
+fn channel_chat() -> Value {
+    json!({"id": -1009876543210_i64, "type": "channel", "title": "Kanal"})
+}
+
+fn chat(value: Value) -> Chat {
+    serde_json::from_value(value).unwrap()
+}
+
+fn user_json(id: i64, is_bot: bool) -> Value {
+    json!({"id": id, "is_bot": is_bot, "first_name": "Name"})
+}
+
+/// Callback query of an inline button in a regular message of `chat`.
+fn callback_in(chat: Value) -> CallbackQuery {
+    serde_json::from_value(json!({
+        "id": "cb1",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "data": "LIST_DEL_EXEC",
+        "message": {
+            "message_id": 7,
+            "date": 1_760_000_000,
+            "chat": chat,
+            "from": user_json(999, true),
+            "text": "Liste"
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn test_group_chat_notice_text() {
+    assert_eq!(
+        GROUP_CHAT_NOTICE,
+        "ℹ️ Dieser Bot funktioniert nicht in Gruppen. Bitte schreib mir in einem privaten Chat."
+    );
+}
+
+#[test]
+fn test_is_allowed_chat_type_only_private() {
+    assert!(is_allowed_chat_type(&chat(private_chat())));
+    assert!(!is_allowed_chat_type(&chat(group_chat())));
+    assert!(!is_allowed_chat_type(&chat(supergroup_chat())));
+    assert!(!is_allowed_chat_type(&chat(channel_chat())));
+}
+
+#[test]
+fn test_is_callback_from_allowed_chat() {
+    assert!(is_callback_from_allowed_chat(&callback_in(private_chat())));
+    assert!(!is_callback_from_allowed_chat(&callback_in(group_chat())));
+    assert!(!is_callback_from_allowed_chat(&callback_in(
+        supergroup_chat()
+    )));
+}
+
+#[test]
+fn test_is_callback_from_allowed_chat_requires_regular_message() {
+    // Inline message: no message at all
+    let inline: CallbackQuery = serde_json::from_value(json!({
+        "id": "cb2",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "inline_message_id": "abc",
+        "data": "LIST_DEL_EXEC"
+    }))
+    .unwrap();
+    assert!(inline.message.is_none());
+    assert!(!is_callback_from_allowed_chat(&inline));
+
+    // Inaccessible message (date 0), even in a private chat
+    let inaccessible: CallbackQuery = serde_json::from_value(json!({
+        "id": "cb3",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "data": "LIST_DEL_EXEC",
+        "message": {"message_id": 7, "date": 0, "chat": private_chat()}
+    }))
+    .unwrap();
+    assert!(inaccessible.message.is_some());
+    assert!(inaccessible.regular_message().is_none());
+    assert!(!is_callback_from_allowed_chat(&inaccessible));
+}
+
+#[test]
+fn test_is_command_for_this_bot() {
+    let me = Some("OrgasmusTrackerBot");
+
+    assert!(is_command_for_this_bot(Some("/liste"), me));
+    assert!(is_command_for_this_bot(Some("/start"), me));
+    assert!(is_command_for_this_bot(Some("/statistik bitte"), me));
+    assert!(is_command_for_this_bot(
+        Some("/export@OrgasmusTrackerBot"),
+        me
+    ));
+    assert!(is_command_for_this_bot(
+        Some("/liste@orgasmustrackerbot"),
+        me
+    ));
+    assert!(is_command_for_this_bot(Some("/"), me));
+
+    // Commands for other bots and plain messages are ignored
+    assert!(!is_command_for_this_bot(Some("/start@OtherBot"), me));
+    assert!(!is_command_for_this_bot(Some("Hallo zusammen"), me));
+    assert!(!is_command_for_this_bot(Some(" /liste"), me));
+    assert!(!is_command_for_this_bot(Some(""), me));
+    assert!(!is_command_for_this_bot(None, me));
+
+    // Without a known username every command gets the notice
+    assert!(is_command_for_this_bot(Some("/start@OtherBot"), None));
+}
+
+fn member(status: &str) -> Value {
+    let mut value = json!({"user": user_json(999, true), "status": status});
+    match status {
+        "kicked" => value["until_date"] = json!(0),
+        "administrator" => {
+            for flag in [
+                "can_be_edited",
+                "is_anonymous",
+                "can_manage_chat",
+                "can_change_info",
+                "can_delete_messages",
+                "can_manage_video_chats",
+                "can_invite_users",
+                "can_restrict_members",
+                "can_promote_members",
+            ] {
+                value[flag] = json!(false);
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+fn membership_update(chat: Value, old: &str, new: &str) -> ChatMemberUpdated {
+    serde_json::from_value(json!({
+        "chat": chat,
+        "from": user_json(4242, false),
+        "date": 1_760_000_000,
+        "old_chat_member": member(old),
+        "new_chat_member": member(new)
+    }))
+    .unwrap()
+}
+
+#[test]
+fn test_is_bot_added_to_group() {
+    for chat in [group_chat(), supergroup_chat()] {
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "left",
+            "member"
+        )));
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "left",
+            "administrator"
+        )));
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "kicked",
+            "member"
+        )));
+
+        // Already present: a promotion or demotion sends no second notice
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "member",
+            "administrator"
+        )));
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "administrator",
+            "member"
+        )));
+        // Removed from the group
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "member",
+            "left"
+        )));
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat, "member", "kicked"
+        )));
+    }
+
+    // Unblocking the bot in a private chat is not a group join
+    assert!(!is_bot_added_to_group(&membership_update(
+        private_chat(),
+        "kicked",
+        "member"
+    )));
+    // Channels are not groups
+    assert!(!is_bot_added_to_group(&membership_update(
+        channel_chat(),
+        "left",
+        "administrator"
+    )));
 }

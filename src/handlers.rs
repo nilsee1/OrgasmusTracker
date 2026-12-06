@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use chrono::{Datelike, TimeZone};
 use teloxide::prelude::*;
-use teloxide::types::{CallbackQuery, InlineKeyboardMarkup, InputFile, MessageId, ParseMode};
+use teloxide::types::{
+    CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardMarkup, InputFile, Me, MessageId,
+    ParseMode, ReplyParameters,
+};
 use teloxide::utils::command::BotCommands;
 
 use crate::config::Config;
@@ -1571,5 +1574,82 @@ pub async fn handle_callback_query(
     }
 
     bot.answer_callback_query(q.id).await?;
+    Ok(())
+}
+
+// =============================================================================
+// Private-chat guard
+// =============================================================================
+
+/// Notice for non-private chats: the bot only works in private chats, so that
+/// entries, statistics and exports are never posted to a group.
+pub const GROUP_CHAT_NOTICE: &str =
+    "ℹ️ Dieser Bot funktioniert nicht in Gruppen. Bitte schreib mir in einem privaten Chat.";
+
+/// Return true if updates from `chat` may reach the dialogue, the
+/// authorization filter and the regular handlers (private chats only).
+pub fn is_allowed_chat_type(chat: &Chat) -> bool {
+    chat.is_private()
+}
+
+/// Return true if a callback query comes from a regular message in an allowed
+/// (private) chat. Callbacks without a regular message never qualify.
+pub fn is_callback_from_allowed_chat(q: &CallbackQuery) -> bool {
+    q.regular_message()
+        .is_some_and(|m| is_allowed_chat_type(&m.chat))
+}
+
+/// Return true if `text` is a bot command this bot should answer in a group:
+/// it starts with "/" and is not addressed to another bot (`/start@OtherBot`).
+pub fn is_command_for_this_bot(text: Option<&str>, bot_username: Option<&str>) -> bool {
+    let Some(rest) = text.and_then(|t| t.strip_prefix('/')) else {
+        return false;
+    };
+    let command = rest.split_whitespace().next().unwrap_or_default();
+    match (command.split_once('@'), bot_username) {
+        (Some((_, addressee)), Some(username)) => addressee.eq_ignore_ascii_case(username),
+        _ => true,
+    }
+}
+
+/// Return true if a `my_chat_member` update means the bot has just been added
+/// to a group or supergroup: it was not present before and is now a member or
+/// an administrator. Promotions within the group do not count.
+pub fn is_bot_added_to_group(update: &ChatMemberUpdated) -> bool {
+    let chat = &update.chat;
+    let old = &update.old_chat_member.kind;
+    let new = &update.new_chat_member.kind;
+    (chat.is_group() || chat.is_supergroup())
+        && !old.is_present()
+        && (new.is_member() || new.is_administrator())
+}
+
+/// Handle a message from a non-private chat: answer a command for this bot
+/// with `GROUP_CHAT_NOTICE`, ignore everything else silently.
+pub async fn handle_non_private_message(bot: Bot, msg: Message, me: Me) -> HandlerResult {
+    if is_command_for_this_bot(msg.text(), me.user.username.as_deref()) {
+        bot.send_message(msg.chat.id, GROUP_CHAT_NOTICE)
+            .reply_parameters(ReplyParameters::new(msg.id).allow_sending_without_reply())
+            .await?;
+    }
+    Ok(())
+}
+
+/// Handle a callback query that is not from a regular message in a private
+/// chat: answer it with `GROUP_CHAT_NOTICE` as an alert and do nothing else.
+pub async fn handle_non_private_callback(bot: Bot, q: CallbackQuery) -> HandlerResult {
+    bot.answer_callback_query(q.id)
+        .text(GROUP_CHAT_NOTICE)
+        .show_alert(true)
+        .await?;
+    Ok(())
+}
+
+/// Handle a change of the bot's own membership: send `GROUP_CHAT_NOTICE` once
+/// when the bot is added to a group. Every other change is ignored.
+pub async fn handle_my_chat_member(bot: Bot, update: ChatMemberUpdated) -> HandlerResult {
+    if is_bot_added_to_group(&update) {
+        bot.send_message(update.chat.id, GROUP_CHAT_NOTICE).await?;
+    }
     Ok(())
 }

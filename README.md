@@ -11,6 +11,7 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
   - Volle Typsicherheit, Speichersicherheit ohne Garbage Collection und unübertroffene Stabilität.
 - **🔒 Höchste Privatsphäre & Sicherheit:**
   - Strenger Whitelist-Schutz über `ALLOWED_USER_IDS`: Nur explizit autorisierte Telegram-User-IDs können mit dem Bot interagieren.
+  - Nur private Chats: In Gruppen zeigt der Bot keine Daten an, sondern antwortet auf Befehle (und beim Hinzufügen) nur mit einem Hinweis, dass er dort nicht funktioniert.
   - Alle Daten verbleiben lokal in deiner eigenen SQLite-Datenbank (keine Drittanbieter-Cloud, kein externes Tracking).
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
