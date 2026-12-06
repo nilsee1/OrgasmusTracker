@@ -2184,6 +2184,52 @@ async fn test_delete_entries_removes_their_keyword_rows() {
 }
 
 #[tokio::test]
+async fn test_delete_entries_same_timestamp_deletes_only_given_id() {
+    let db = create_memory_db_without_foreign_keys().await;
+    let timestamp = "2026-10-19 20:00";
+    let keep_keywords = kws(&["Entspannt", "Spontan"]);
+    let delete_keywords = kws(&["Intensiv"]);
+
+    let keep = db
+        .add_entry(NewEntry {
+            user_id: 940,
+            entry_type: "detailed",
+            timestamp,
+            keywords: &keep_keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let delete = db
+        .add_entry(NewEntry {
+            user_id: 940,
+            entry_type: "detailed",
+            timestamp,
+            keywords: &delete_keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let deleted = db.delete_entries(&[delete], 940).await.unwrap();
+    assert_eq!(deleted, 1);
+
+    assert!(db.get_entry_by_id(delete, 940).await.unwrap().is_none());
+    assert!(keyword_rows(db.pool(), delete).await.is_empty());
+
+    let remaining = db.get_last_entries(940, 10).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, keep);
+    assert_eq!(remaining[0].timestamp, timestamp);
+    assert_eq!(
+        keyword_rows(db.pool(), keep).await,
+        rows(&[("Entspannt", 0), ("Spontan", 1)])
+    );
+    assert_eq!(count_rows(db.pool(), "entries").await, 1);
+    assert_eq!(count_rows(db.pool(), "entry_keywords").await, 2);
+}
+
+#[tokio::test]
 async fn test_connect_enables_foreign_keys_on_every_pooled_connection() {
     let (db, _tmp) = create_test_db().await;
 

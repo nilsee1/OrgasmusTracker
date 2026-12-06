@@ -4,13 +4,15 @@ use std::sync::Arc;
 use teloxide::dispatching::dialogue::InMemStorage;
 use teloxide::dispatching::UpdateFilterExt;
 use teloxide::prelude::*;
-use teloxide::types::{BotCommand, ParseMode};
+use teloxide::types::{BotCommand, CallbackQuery, ParseMode};
 
 use orgasmus_tracker::config::{get_commit_sha, Config};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     handle_callback_query, handle_command, handle_datetime_message, handle_description_message,
-    handle_keywords_message, handle_location_message, handle_partner_name_message, Command, State,
+    handle_keywords_message, handle_location_message, handle_my_chat_member,
+    handle_non_private_callback, handle_non_private_message, handle_partner_name_message,
+    is_allowed_chat_type, is_callback_from_allowed_chat, Command, State,
 };
 
 #[tokio::main]
@@ -47,8 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("Bot-Befehle erfolgreich im Telegram-Menü registriert.");
     }
 
-    // Message handler tree
-    let message_handler = Update::filter_message()
+    // Messages from private chats: dialogue, authorization filter, commands and steps
+    let private_message_handler = dptree::entry()
+        .enter_dialogue::<Update, InMemStorage<State>, State>()
         // Authorization filter
         .filter_async({
             let config = Arc::clone(&config);
@@ -114,11 +117,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .endpoint(handle_description_message),
         );
 
-    // Callback query handler tree
-    let callback_handler = Update::filter_callback_query()
+    // Message handler tree. The chat-type guard runs first: messages from
+    // other chats never reach the dialogue storage, the authorization filter
+    // or any handler that reads data.
+    let message_handler = Update::filter_message()
+        .branch(
+            dptree::filter(|msg: Message| !is_allowed_chat_type(&msg.chat))
+                .endpoint(handle_non_private_message),
+        )
+        .branch(private_message_handler);
+
+    // Callback queries from private chats: dialogue, authorization filter, handler
+    let private_callback_handler = dptree::entry()
+        .enter_dialogue::<Update, InMemStorage<State>, State>()
         .filter_async({
             let config = Arc::clone(&config);
-            move |q: teloxide::types::CallbackQuery, bot: Bot| {
+            move |q: CallbackQuery, bot: Bot| {
                 let config = Arc::clone(&config);
                 async move {
                     let uid = q.from.id.0 as i64;
@@ -136,10 +150,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .endpoint(handle_callback_query);
 
+    // Callback query handler tree, with the same chat-type guard first
+    let callback_handler = Update::filter_callback_query()
+        .branch(
+            dptree::filter(|q: CallbackQuery| !is_callback_from_allowed_chat(&q))
+                .endpoint(handle_non_private_callback),
+        )
+        .branch(private_callback_handler);
+
+    // The bot's own membership changes: notice when it is added to a group
+    let my_chat_member_handler = Update::filter_my_chat_member().endpoint(handle_my_chat_member);
+
     let handler = dptree::entry()
-        .enter_dialogue::<Update, InMemStorage<State>, State>()
         .branch(message_handler)
-        .branch(callback_handler);
+        .branch(callback_handler)
+        .branch(my_chat_member_handler);
 
     Dispatcher::builder(bot, handler)
         .dependencies(dptree::deps![InMemStorage::<State>::new(), config, db])

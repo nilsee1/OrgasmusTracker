@@ -3,22 +3,25 @@ use std::collections::BTreeSet;
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    draft_for_finish, format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
-    get_partner_name_prompt_text, is_current_keyboard, parse_keyword_toggle_index,
-    prepare_location_step, prepare_partner_step, resolve_suggestion_index, selected_keywords,
-    state_after_quality, Command, State, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
-    KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
+    confirmed_delete_ids, draft_for_finish, format_user_log_fields, format_user_log_identifier,
+    get_location_prompt_text, get_partner_name_prompt_text, is_allowed_chat_type,
+    is_bot_added_to_group, is_callback_from_allowed_chat, is_command_for_this_bot,
+    is_current_keyboard, parse_keyword_toggle_index, prepare_location_step, prepare_partner_step,
+    resolve_suggestion_index, restored_delete_selection, selected_keywords, state_after_quality,
+    Command, State, DELETE_CONFIRM_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_INACTIVE_ALERT,
+    KEYWORDS_PROMPT_TEXT, KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
     ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
     LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
 };
 use orgasmus_tracker::models::{
-    DraftEntry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
+    DraftEntry, Entry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
     MAX_PARTNER_NAME_LENGTH,
 };
 use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
-use teloxide::types::InlineKeyboardButtonKind;
+use serde_json::{json, Value};
+use teloxide::types::{CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButtonKind};
 use teloxide::utils::command::BotCommands;
 use tempfile::NamedTempFile;
 
@@ -101,6 +104,12 @@ fn test_state_last_keyboard_msg_id() {
         last_keyboard_msg_id: Some(303),
     };
     assert_eq!(state_desc.last_keyboard_msg_id(), Some(303));
+
+    let state_delete = State::DeleteConfirm {
+        ids: vec![7, 8],
+        last_keyboard_msg_id: Some(404),
+    };
+    assert_eq!(state_delete.last_keyboard_msg_id(), Some(404));
 }
 
 #[test]
@@ -880,4 +889,364 @@ async fn test_add_entry_from_draft_keywords() {
 
     let entry = db.get_entry_by_id(id, 6006).await.unwrap().unwrap();
     assert_eq!(entry.keywords.as_deref(), Some("Intensiv, Spontan"));
+}
+
+// =============================================================================
+// Deletion confirmation (State::DeleteConfirm)
+// =============================================================================
+
+/// An entry of user 42 with the given ID and timestamp.
+fn entry_at(id: i64, timestamp: &str) -> Entry {
+    Entry {
+        id,
+        user_id: 42,
+        r#type: "simple".to_string(),
+        timestamp: timestamp.to_string(),
+        company: None,
+        partner_name: None,
+        location: None,
+        quality: None,
+        keywords: None,
+        description: None,
+        created_at: "2026-10-20T18:00:00Z".to_string(),
+    }
+}
+
+#[test]
+fn test_delete_confirm_inactive_alert_text() {
+    assert_eq!(
+        DELETE_CONFIRM_INACTIVE_ALERT,
+        "⚠️ Diese Löschanfrage ist nicht mehr aktiv. Bitte öffne /liste erneut."
+    );
+}
+
+#[test]
+fn test_confirmed_delete_ids_only_from_the_prompt_message() {
+    let state = State::DeleteConfirm {
+        ids: vec![5, 7],
+        last_keyboard_msg_id: Some(42),
+    };
+
+    assert_eq!(confirmed_delete_ids(&state, 42), Some(&[5, 7][..]));
+    // Another (older or newer) message never executes this prompt
+    assert_eq!(confirmed_delete_ids(&state, 41), None);
+    assert_eq!(confirmed_delete_ids(&state, 43), None);
+
+    let without_message = State::DeleteConfirm {
+        ids: vec![5],
+        last_keyboard_msg_id: None,
+    };
+    assert_eq!(confirmed_delete_ids(&without_message, 42), None);
+}
+
+#[test]
+fn test_confirmed_delete_ids_none_without_active_prompt() {
+    let draft = DraftEntry {
+        r#type: "detailed".to_string(),
+        ..Default::default()
+    };
+    let states = [
+        State::Start,
+        State::ChooseType {
+            last_keyboard_msg_id: Some(42),
+        },
+        State::Quality {
+            draft: draft.clone(),
+            last_keyboard_msg_id: Some(42),
+        },
+        State::Keywords {
+            draft: draft.clone(),
+            selected: BTreeSet::from([0]),
+            last_keyboard_msg_id: Some(42),
+        },
+        State::Description {
+            draft,
+            last_keyboard_msg_id: Some(42),
+        },
+    ];
+
+    for state in states {
+        assert_eq!(confirmed_delete_ids(&state, 42), None, "{:?}", state);
+    }
+}
+
+#[test]
+fn test_confirmed_delete_ids_independent_of_timestamps() {
+    // Two entries in the same minute: only the stored ID is confirmed
+    let entries = [
+        entry_at(10, "2026-10-20 18:00"),
+        entry_at(11, "2026-10-20 18:00"),
+    ];
+    let state = State::DeleteConfirm {
+        ids: vec![entries[1].id],
+        last_keyboard_msg_id: Some(7),
+    };
+
+    assert_eq!(confirmed_delete_ids(&state, 7), Some(&[11][..]));
+}
+
+#[test]
+fn test_restored_delete_selection() {
+    let entries = [
+        entry_at(1, "2026-10-20 18:00"),
+        entry_at(2, "2026-10-20 18:00"),
+        entry_at(3, "2026-10-19 07:30"),
+    ];
+    // 99 is no longer among the shown entries (e.g. deleted meanwhile)
+    let state = State::DeleteConfirm {
+        ids: vec![2, 3, 99],
+        last_keyboard_msg_id: Some(10),
+    };
+
+    assert_eq!(
+        restored_delete_selection(&state, 10, &entries),
+        BTreeSet::from([2, 3])
+    );
+    // The prompt of another message is not restored
+    assert!(restored_delete_selection(&state, 11, &entries).is_empty());
+    assert!(restored_delete_selection(&State::Start, 10, &entries).is_empty());
+    assert!(restored_delete_selection(&state, 10, &[]).is_empty());
+}
+
+#[test]
+fn test_draft_for_finish_ignores_delete_confirmation() {
+    let state = State::DeleteConfirm {
+        ids: vec![1, 2],
+        last_keyboard_msg_id: Some(1),
+    };
+
+    // Same empty draft as without any state: the IDs are never an entry draft
+    assert_eq!(
+        draft_for_finish(state, &config_keywords()),
+        draft_for_finish(State::Start, &config_keywords())
+    );
+}
+
+#[test]
+fn test_state_delete_confirm_serde_round_trip() {
+    let state = State::DeleteConfirm {
+        ids: vec![3, 1, 2],
+        last_keyboard_msg_id: Some(55),
+    };
+
+    let json = serde_json::to_string(&state).unwrap();
+    let restored: State = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, state);
+}
+
+// =============================================================================
+// Private-chat guard
+// =============================================================================
+
+fn private_chat() -> Value {
+    json!({"id": 4242, "type": "private", "first_name": "Nutzer"})
+}
+
+fn group_chat() -> Value {
+    json!({"id": -4711, "type": "group", "title": "Gruppe"})
+}
+
+fn supergroup_chat() -> Value {
+    json!({"id": -1001234567890_i64, "type": "supergroup", "title": "Supergruppe"})
+}
+
+fn channel_chat() -> Value {
+    json!({"id": -1009876543210_i64, "type": "channel", "title": "Kanal"})
+}
+
+fn chat(value: Value) -> Chat {
+    serde_json::from_value(value).unwrap()
+}
+
+fn user_json(id: i64, is_bot: bool) -> Value {
+    json!({"id": id, "is_bot": is_bot, "first_name": "Name"})
+}
+
+/// Callback query of an inline button in a regular message of `chat`.
+fn callback_in(chat: Value) -> CallbackQuery {
+    serde_json::from_value(json!({
+        "id": "cb1",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "data": "LIST_DEL_EXEC",
+        "message": {
+            "message_id": 7,
+            "date": 1_760_000_000,
+            "chat": chat,
+            "from": user_json(999, true),
+            "text": "Liste"
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn test_group_chat_notice_text() {
+    assert_eq!(
+        GROUP_CHAT_NOTICE,
+        "ℹ️ Dieser Bot funktioniert nicht in Gruppen. Bitte schreib mir in einem privaten Chat."
+    );
+}
+
+#[test]
+fn test_is_allowed_chat_type_only_private() {
+    assert!(is_allowed_chat_type(&chat(private_chat())));
+    assert!(!is_allowed_chat_type(&chat(group_chat())));
+    assert!(!is_allowed_chat_type(&chat(supergroup_chat())));
+    assert!(!is_allowed_chat_type(&chat(channel_chat())));
+}
+
+#[test]
+fn test_is_callback_from_allowed_chat() {
+    assert!(is_callback_from_allowed_chat(&callback_in(private_chat())));
+    assert!(!is_callback_from_allowed_chat(&callback_in(group_chat())));
+    assert!(!is_callback_from_allowed_chat(&callback_in(
+        supergroup_chat()
+    )));
+}
+
+#[test]
+fn test_is_callback_from_allowed_chat_requires_regular_message() {
+    // Inline message: no message at all
+    let inline: CallbackQuery = serde_json::from_value(json!({
+        "id": "cb2",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "inline_message_id": "abc",
+        "data": "LIST_DEL_EXEC"
+    }))
+    .unwrap();
+    assert!(inline.message.is_none());
+    assert!(!is_callback_from_allowed_chat(&inline));
+
+    // Inaccessible message (date 0), even in a private chat
+    let inaccessible: CallbackQuery = serde_json::from_value(json!({
+        "id": "cb3",
+        "from": user_json(4242, false),
+        "chat_instance": "1",
+        "data": "LIST_DEL_EXEC",
+        "message": {"message_id": 7, "date": 0, "chat": private_chat()}
+    }))
+    .unwrap();
+    assert!(inaccessible.message.is_some());
+    assert!(inaccessible.regular_message().is_none());
+    assert!(!is_callback_from_allowed_chat(&inaccessible));
+}
+
+#[test]
+fn test_is_command_for_this_bot() {
+    let me = Some("OrgasmusTrackerBot");
+
+    assert!(is_command_for_this_bot(Some("/liste"), me));
+    assert!(is_command_for_this_bot(Some("/start"), me));
+    assert!(is_command_for_this_bot(Some("/statistik bitte"), me));
+    assert!(is_command_for_this_bot(
+        Some("/export@OrgasmusTrackerBot"),
+        me
+    ));
+    assert!(is_command_for_this_bot(
+        Some("/liste@orgasmustrackerbot"),
+        me
+    ));
+    assert!(is_command_for_this_bot(Some("/"), me));
+
+    // Commands for other bots and plain messages are ignored
+    assert!(!is_command_for_this_bot(Some("/start@OtherBot"), me));
+    assert!(!is_command_for_this_bot(Some("Hallo zusammen"), me));
+    assert!(!is_command_for_this_bot(Some(" /liste"), me));
+    assert!(!is_command_for_this_bot(Some(""), me));
+    assert!(!is_command_for_this_bot(None, me));
+
+    // Without a known username every command gets the notice
+    assert!(is_command_for_this_bot(Some("/start@OtherBot"), None));
+}
+
+fn member(status: &str) -> Value {
+    let mut value = json!({"user": user_json(999, true), "status": status});
+    match status {
+        "kicked" => value["until_date"] = json!(0),
+        "administrator" => {
+            for flag in [
+                "can_be_edited",
+                "is_anonymous",
+                "can_manage_chat",
+                "can_change_info",
+                "can_delete_messages",
+                "can_manage_video_chats",
+                "can_invite_users",
+                "can_restrict_members",
+                "can_promote_members",
+            ] {
+                value[flag] = json!(false);
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+fn membership_update(chat: Value, old: &str, new: &str) -> ChatMemberUpdated {
+    serde_json::from_value(json!({
+        "chat": chat,
+        "from": user_json(4242, false),
+        "date": 1_760_000_000,
+        "old_chat_member": member(old),
+        "new_chat_member": member(new)
+    }))
+    .unwrap()
+}
+
+#[test]
+fn test_is_bot_added_to_group() {
+    for chat in [group_chat(), supergroup_chat()] {
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "left",
+            "member"
+        )));
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "left",
+            "administrator"
+        )));
+        assert!(is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "kicked",
+            "member"
+        )));
+
+        // Already present: a promotion or demotion sends no second notice
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "member",
+            "administrator"
+        )));
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "administrator",
+            "member"
+        )));
+        // Removed from the group
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat.clone(),
+            "member",
+            "left"
+        )));
+        assert!(!is_bot_added_to_group(&membership_update(
+            chat, "member", "kicked"
+        )));
+    }
+
+    // Unblocking the bot in a private chat is not a group join
+    assert!(!is_bot_added_to_group(&membership_update(
+        private_chat(),
+        "kicked",
+        "member"
+    )));
+    // Channels are not groups
+    assert!(!is_bot_added_to_group(&membership_update(
+        channel_chat(),
+        "left",
+        "administrator"
+    )));
 }

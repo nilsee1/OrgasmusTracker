@@ -11,6 +11,7 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
   - Volle Typsicherheit, Speichersicherheit ohne Garbage Collection und unübertroffene Stabilität.
 - **🔒 Höchste Privatsphäre & Sicherheit:**
   - Strenger Whitelist-Schutz über `ALLOWED_USER_IDS`: Nur explizit autorisierte Telegram-User-IDs können mit dem Bot interagieren.
+  - Nur private Chats: In Gruppen zeigt der Bot keine Daten an, sondern antwortet auf Befehle (und beim Hinzufügen) nur mit einem Hinweis, dass er dort nicht funktioniert.
   - Alle Daten verbleiben lokal in deiner eigenen SQLite-Datenbank (keine Drittanbieter-Cloud, kein externes Tracking).
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
@@ -192,7 +193,7 @@ Die im Repository enthaltene Workflow-Datei [`.github/workflows/docker-publish.y
 1. **Automatisierte Prüfungen:** Prüft bei jedem Push und Pull Request die Formatierung (`cargo fmt --all -- --check`) und Lints (`cargo clippy --all-targets -- -D warnings`) und führt die gesamte Rust-Testsuite (`cargo test`) aus.
 2. **Multi-Arch Docker Build & Push:**
    - Baut das schlanke Produktions-Image via Multi-Stage-Build und veröffentlicht es auf `ghcr.io`.
-   - Tags: `:latest`, `:sha-...` und semantische Versionen (`:v*`).
+   - Tags: `:latest` (nur vom Branch `main`), Branch-Tags (z.B. `:rust`), `:sha-...` und semantische Versionen (`:v*`).
 3. **Sicherheit:** Verwendet das eingebaute `GITHUB_TOKEN` mit `packages: write` Berechtigung.
 
 ---
