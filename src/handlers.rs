@@ -75,6 +75,13 @@ pub enum State {
         draft: DraftEntry,
         last_keyboard_msg_id: Option<i32>,
     },
+    /// The deletion safety prompt of `/liste` is shown in message
+    /// `last_keyboard_msg_id`; `ids` are exactly the entries listed there.
+    /// Not an entry draft.
+    DeleteConfirm {
+        ids: Vec<i64>,
+        last_keyboard_msg_id: Option<i32>,
+    },
 }
 
 impl State {
@@ -108,6 +115,10 @@ impl State {
                 ..
             }
             | State::Description {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::DeleteConfirm {
                 last_keyboard_msg_id,
                 ..
             } => *last_keyboard_msg_id,
@@ -252,8 +263,10 @@ pub fn selected_keywords(keywords: &[String], selected: &BTreeSet<usize>) -> Vec
 /// Build the draft to persist when "✅ Fertigstellen" is pressed in `state`.
 ///
 /// In `State::Keywords` the current selection counts as completing the keyword
-/// step (`Some`, possibly empty). Every other state keeps the draft's keywords
-/// as they are, so they stay `None` if the keyword step was never reached.
+/// step (`Some`, possibly empty). Every other entry step keeps the draft's
+/// keywords as they are, so they stay `None` if the keyword step was never
+/// reached. States without a draft (including `State::DeleteConfirm`, whose
+/// IDs are never used here) yield an empty detailed draft.
 pub fn draft_for_finish(state: State, keywords: &[String]) -> DraftEntry {
     match state {
         State::Keywords {
@@ -270,11 +283,44 @@ pub fn draft_for_finish(state: State, keywords: &[String]) -> DraftEntry {
         | State::Location { draft, .. }
         | State::Quality { draft, .. }
         | State::Description { draft, .. } => draft,
-        State::Start | State::ChooseType { .. } => DraftEntry {
+        State::Start | State::ChooseType { .. } | State::DeleteConfirm { .. } => DraftEntry {
             r#type: "detailed".to_string(),
             ..Default::default()
         },
     }
+}
+
+/// Alert shown when "✅ Ja, endgültig löschen" is pressed but that message's
+/// deletion prompt is not the active one (anymore).
+pub const DELETE_CONFIRM_INACTIVE_ALERT: &str =
+    "⚠️ Diese Löschanfrage ist nicht mehr aktiv. Bitte öffne /liste erneut.";
+
+/// Return the entry IDs to delete if `state` is the active deletion prompt
+/// shown in message `callback_msg_id`, otherwise `None`.
+pub fn confirmed_delete_ids(state: &State, callback_msg_id: i32) -> Option<&[i64]> {
+    match state {
+        State::DeleteConfirm {
+            ids,
+            last_keyboard_msg_id,
+        } if is_current_keyboard(*last_keyboard_msg_id, callback_msg_id) => Some(ids),
+        _ => None,
+    }
+}
+
+/// Selection to preselect when going back from the deletion prompt in message
+/// `callback_msg_id` to the selection: the prompt's IDs that are still among
+/// the shown `entries`. Empty for any other state or message.
+pub fn restored_delete_selection(
+    state: &State,
+    callback_msg_id: i32,
+    entries: &[Entry],
+) -> BTreeSet<i64> {
+    let ids = confirmed_delete_ids(state, callback_msg_id).unwrap_or_default();
+    entries
+        .iter()
+        .map(|e| e.id)
+        .filter(|id| ids.contains(id))
+        .collect()
 }
 
 /// Determine the step after the quality rating: the keyword selection if
@@ -1288,7 +1334,16 @@ pub async fn handle_callback_query(
     // =========================================================================
     if data == LIST_DELETE_MODE {
         bot.answer_callback_query(q.id.clone()).await?;
+        let current_state = dialogue.get().await?.unwrap_or_default();
         let entries = db.get_last_entries(user_id, 10).await?;
+
+        // "🔙 Zurück zur Auswahl" keeps the selection of this message's prompt
+        let selected = restored_delete_selection(&current_state, message_id.0, &entries);
+        // Leaving a deletion prompt must not leave it executable
+        if matches!(current_state, State::DeleteConfirm { .. }) {
+            dialogue.exit().await?;
+        }
+
         if entries.is_empty() {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
                 .parse_mode(ParseMode::Html)
@@ -1296,7 +1351,6 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
-        let selected = BTreeSet::new();
         let prompt = format!(
             "{}\n\n👇 <b>Wähle die Nummern der Einträge aus, die du löschen möchtest:</b>",
             format_entries_list_text(&entries)
@@ -1397,6 +1451,7 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
+        let ids: Vec<i64> = to_delete.iter().map(|e| e.id).collect();
         let mut lines = vec![
             "⚠️ <b>Sicherheitsabfrage</b>\n".to_string(),
             format!(
@@ -1426,28 +1481,51 @@ pub async fn handle_callback_query(
             ));
         }
 
+        // The prompt replaces the previous dialogue state (an entry step or an
+        // older prompt): remove that state's keyboard in another message, which
+        // would no longer act on it.
+        let current_state = dialogue.get().await?.unwrap_or_default();
+        if let Some(prev_msg_id) = current_state
+            .last_keyboard_msg_id()
+            .filter(|&id| id != message_id.0)
+        {
+            clear_previous_keyboard(&bot, chat_id, Some(prev_msg_id)).await;
+        }
+
         bot.edit_message_text(chat_id, message_id, lines.join("\n"))
             .parse_mode(ParseMode::Html)
             .reply_markup(get_liste_delete_confirm_keyboard())
+            .await?;
+
+        dialogue
+            .update(State::DeleteConfirm {
+                ids,
+                last_keyboard_msg_id: Some(message_id.0),
+            })
             .await?;
         return Ok(());
     }
 
     if data == LIST_DELETE_EXECUTE {
+        // Delete exactly the entries of this message's prompt as stored in the
+        // dialogue state; the message text is never parsed.
+        let current_state = dialogue.get().await?.unwrap_or_default();
+        let Some(ids) = confirmed_delete_ids(&current_state, message_id.0) else {
+            log::debug!(
+                "Ignoring delete confirmation from inactive message {} (current: {:?})",
+                message_id.0,
+                current_state.last_keyboard_msg_id()
+            );
+            bot.answer_callback_query(q.id.clone())
+                .text(DELETE_CONFIRM_INACTIVE_ALERT)
+                .show_alert(true)
+                .await?;
+            return Ok(());
+        };
+
         bot.answer_callback_query(q.id.clone()).await?;
-
-        let entries = db.get_last_entries(user_id, 10).await?;
-        let mut ids_to_delete = Vec::new();
-        if let Some(text) = reg_msg.text() {
-            for entry in &entries {
-                let ts_fmt = crate::utils::format_timestamp_display(&entry.timestamp);
-                if text.contains(&ts_fmt) {
-                    ids_to_delete.push(entry.id);
-                }
-            }
-        }
-
-        let deleted_count = db.delete_entries(&ids_to_delete, user_id).await?;
+        let deleted_count = db.delete_entries(ids, user_id).await?;
+        dialogue.exit().await?;
 
         let remaining_entries = db.get_last_entries(user_id, 10).await?;
         if remaining_entries.is_empty() {
@@ -1470,6 +1548,14 @@ pub async fn handle_callback_query(
 
     if data == LIST_DELETE_CANCEL {
         bot.answer_callback_query(q.id.clone()).await?;
+        // A cancelled deletion prompt must not stay executable; an entry draft
+        // in progress is left alone.
+        if matches!(
+            dialogue.get().await?.unwrap_or_default(),
+            State::DeleteConfirm { .. }
+        ) {
+            dialogue.exit().await?;
+        }
         let entries = db.get_last_entries(user_id, 10).await?;
         if entries.is_empty() {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
