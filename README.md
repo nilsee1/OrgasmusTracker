@@ -16,7 +16,8 @@ Ein robuster, produktionsreifer, speichereffizienter und privater Telegram-Bot i
 - **💬 Intuitiver Konversations-Flow auf Deutsch (`/orgasmus`):**
   - **⚡ Einfacher Modus:** Speichert sofort mit einem Klick mit aktuellem Zeitstempel.
   - **📝 Ausführlicher Modus:** Erfasst schrittweise Datum/Uhrzeit (mit Schnellauswahl *Jetzt* und Zukunftsvalidierung), Begleitung (*Alleine* oder *Mit anderer Person* + Name mit Längenprüfung), Qualität (Skala *1 bis 10*), Stichworte und Notizen (max. 300 Zeichen).
-  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele vordefinierte Stichworte (`KEYWORDS`) per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Ohne konfigurierte Stichworte entfällt der Schritt. Wird schon vor dem Stichwort-Schritt `✅ Fertigstellen` gewählt, zeigt die Zusammenfassung keine Stichwort-Zeile (statt *Keine*).
+  - **🏷️ Stichworte:** Nach der Qualität können beliebig viele Stichworte per Button an- und abgewählt (`⬜` / `☑️`) und mit `➡️ Weiter` übernommen werden. Angeboten werden bis zu 5 vordefinierte Stichworte (`KEYWORDS`) und bis zu 10 eigene Stichworte, also höchstens 15 Buttons. Ohne konfigurierte Stichworte entfällt der Schritt. Wird schon vor dem Stichwort-Schritt `✅ Fertigstellen` gewählt, zeigt die Zusammenfassung keine Stichwort-Zeile (statt *Keine*).
+  - **✏️ Eigene Stichworte:** Im Stichwort-Schritt kann ein neues Stichwort einfach als Nachricht geschickt werden (mehrere mit Komma getrennt, je max. 20 Zeichen). Es erscheint sofort als Button und ist schon ausgewählt. Entspricht es (ohne Beachtung der Groß-/Kleinschreibung) einem angezeigten Stichwort, wird dieses ausgewählt. Wie bei Orten und Partnern werden die eigenen Stichworte aus den gespeicherten Einträgen ermittelt und bei jedem neuen Eintrag wieder angeboten: die 10 häufigsten, bei Gleichstand die zuletzt verwendeten zuerst. Jeder Nutzer sieht ausschließlich seine eigenen Stichworte. Sind bereits 10 eigene Stichworte angezeigt, macht das letzte nicht ausgewählte Platz; sind alle ausgewählt, wird das neue abgelehnt. Ein eingetipptes Stichwort wird erst mit dem Eintrag gespeichert, beim Abbruch entfällt es.
   - **Globale Navigation:** In jedem Schritt stehen `✅ Fertigstellen` (speichert alle bisherigen Angaben) und `❌ Abbruch` (verwirft den Entwurf) bereit.
   - **Saubere UI:** Vorherige Inline-Keyboards werden bei Texteingaben automatisch entfernt.
 - **📜 Verlauf, Historie & Löschen (`/liste` oder `/letzte`):**
@@ -66,7 +67,7 @@ Ein Index auf `(user_id, timestamp DESC, id DESC)` garantiert schnelle Abfragen 
 
 ### Stichwort-Tabelle (`entry_keywords`)
 
-Für die Stichwort-Statistiken wird jedes ausgewählte Stichwort zusätzlich als eigene Zeile gespeichert:
+Für die Stichwort-Statistiken und die eigenen Stichworte im Stichwort-Schritt wird jedes ausgewählte Stichwort zusätzlich als eigene Zeile gespeichert:
 
 | Spalte | Typ | Beschreibung |
 | :--- | :--- | :--- |
@@ -75,6 +76,8 @@ Für die Stichwort-Statistiken wird jedes ausgewählte Stichwort zusätzlich als
 | `position` | `INTEGER NOT NULL` | Reihenfolge in der Auswahl (ab `0`) |
 
 Primärschlüssel ist `(entry_id, keyword)`, ein Index auf `keyword` beschleunigt die Auswertung. Neue Einträge schreiben die Stichworte in einer Transaktion in beide Tabellen; `entries.keywords` bleibt die Quelle für `/liste` und den CSV-Export, sodass ein Rollback auf v1.2.0 möglich bleibt. Beim Start werden Einträge mit gefüllter `keywords`-Spalte, aber ohne Zeilen in `entry_keywords` automatisch nachgetragen (idempotent).
+
+Die Tabelle hat keine eigene Nutzer-Spalte: Wem ein Stichwort gehört, ergibt sich immer aus dem verknüpften Eintrag (`JOIN entries … WHERE entries.user_id = ?`). So liefern Statistiken und eigene Stichworte nur Stichworte aus den Einträgen des anfragenden Nutzers.
 
 ---
 
@@ -131,7 +134,7 @@ KEYWORDS=Entspannt,Intensiv,Spontan,Romantisch,Morgens
 RUST_LOG=info
 ```
 
-**`KEYWORDS`** ist optional. Es werden höchstens 10 Stichworte verwendet, jedes darf höchstens 20 Zeichen lang sein. Stichworte mit bis zu 12 Zeichen stehen zu zweit in einer Button-Zeile, längere bekommen eine eigene Zeile. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen. Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten.
+**`KEYWORDS`** ist optional. Es werden höchstens 5 Stichworte verwendet, jedes darf höchstens 20 Zeichen lang sein. Stichworte mit bis zu 12 Zeichen stehen zu zweit in einer Button-Zeile, längere bekommen eine eigene Zeile. Leere Einträge und Duplikate (ohne Beachtung der Groß-/Kleinschreibung) werden entfernt, zu lange oder überzählige Einträge mit einer Warnung im Log ignoriert. Fehlt die Variable oder ist sie leer, wird der Stichwort-Schritt übersprungen (dann gibt es auch keine eigenen Stichworte). Da Kommas als Trennzeichen dienen, können Stichworte selbst keine Kommas enthalten. Früher verwendete Stichworte, die nicht mehr in `KEYWORDS` stehen (oder über die ersten 5 hinausgehen), erscheinen als eigene Stichworte, sofern sie zu den 10 häufigsten gehören.
 
 ---
 
@@ -174,7 +177,7 @@ docker compose restart
 Falls du den Bot direkt mit Rust ausführen möchtest:
 
 ### 1. Tests ausführen
-Das Projekt enthält eine umfassende Testsuite mit 128 Unit- und Integrationstests:
+Das Projekt enthält eine umfassende Testsuite mit 159 Unit- und Integrationstests:
 
 ```bash
 cargo test
