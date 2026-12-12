@@ -2,6 +2,7 @@
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Error as SqlxError, Row, SqlitePool};
+use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
 use thiserror::Error;
@@ -539,6 +540,60 @@ impl Database {
     pub async fn get_top_partners(&self, user_id: i64, limit: i64) -> Result<Vec<String>, DbError> {
         self.get_top_field_values(TopField::PartnerName, user_id, limit)
             .await
+    }
+
+    /// Retrieve the custom keywords of `user_id` for the keyword selection:
+    /// the keywords stored in the user's own entries that are not among
+    /// `default_keywords`.
+    ///
+    /// Only keyword rows of entries with `entries.user_id = user_id` are read
+    /// (`entry_keywords` has no user column; the owner is always taken from
+    /// the joined entry), so keywords of other users are never returned and
+    /// never influence the ranking.
+    ///
+    /// Ordered like the location and partner suggestions: most used first,
+    /// then most recently used, then by name. Keywords that only differ in
+    /// case from a default keyword or from a higher ranked keyword are left
+    /// out. At most `limit` keywords are returned.
+    pub async fn get_custom_keywords(
+        &self,
+        user_id: i64,
+        default_keywords: &[String],
+        limit: usize,
+    ) -> Result<Vec<String>, DbError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let rows = sqlx::query(
+            r#"
+            SELECT k.keyword AS name
+            FROM entry_keywords k
+            JOIN entries e ON e.id = k.entry_id
+            WHERE e.user_id = ? AND TRIM(k.keyword) != ''
+            GROUP BY k.keyword
+            ORDER BY COUNT(*) DESC, MAX(e.timestamp) DESC, MAX(e.id) DESC, k.keyword ASC;
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut seen: HashSet<String> = default_keywords
+            .iter()
+            .map(|keyword| keyword.trim().to_lowercase())
+            .collect();
+        let mut results = Vec::new();
+        for row in rows {
+            let name: String = row.try_get("name")?;
+            if seen.insert(name.trim().to_lowercase()) {
+                results.push(name);
+                if results.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(results)
     }
 
     /// Retrieve aggregated statistics for user_id based on configured timezone.

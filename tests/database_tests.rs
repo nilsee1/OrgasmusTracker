@@ -2755,3 +2755,222 @@ async fn test_keyword_statistics_html_escaping_end_to_end() {
     assert!(text.contains("🏆 Beste Qualität: <b>&lt;b&gt;&amp;</b> (⭐ 9.0 bei 3x)"));
     assert!(!text.contains("<b><b>&"));
 }
+
+// =============================================================================
+// Custom keywords (offered in the keyword step)
+// =============================================================================
+
+/// Insert a detailed entry of `user_id` at `timestamp` with the given keywords.
+async fn add_keywords_at(db: &Database, user_id: i64, timestamp: &str, keywords: &[&str]) -> i64 {
+    let keywords = kws(keywords);
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp,
+        keywords: &keywords,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn test_custom_keywords_exclude_defaults_and_rank_by_count_then_recency() {
+    let db = create_memory_db().await;
+    let user_id = 1300;
+    let defaults = kws(&["Entspannt", "Spontan"]);
+
+    add_keywords_at(&db, user_id, "2026-10-01 10:00", &["Dusche", "Entspannt"]).await;
+    add_keywords_at(&db, user_id, "2026-10-02 10:00", &["Dusche", "Abends"]).await;
+    add_keywords_at(&db, user_id, "2026-10-03 10:00", &["Bett"]).await;
+    add_keywords_at(&db, user_id, "2026-09-01 10:00", &["Spontan", "Alt"]).await;
+    // Entries without keywords do not matter
+    add_keywords_at(&db, user_id, "2026-10-04 10:00", &[]).await;
+
+    // Most used first, then most recently used, then by name
+    assert_eq!(
+        db.get_custom_keywords(user_id, &defaults, 10)
+            .await
+            .unwrap(),
+        kws(&["Dusche", "Bett", "Abends", "Alt"])
+    );
+    assert_eq!(
+        db.get_custom_keywords(user_id, &defaults, 2).await.unwrap(),
+        kws(&["Dusche", "Bett"])
+    );
+    assert!(db
+        .get_custom_keywords(user_id, &defaults, 0)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Without default keywords every saved keyword is a custom keyword
+    assert_eq!(
+        db.get_custom_keywords(user_id, &[], 10).await.unwrap(),
+        kws(&["Dusche", "Bett", "Abends", "Entspannt", "Alt", "Spontan"])
+    );
+}
+
+#[tokio::test]
+async fn test_custom_keywords_ignore_case_variants_of_defaults_and_each_other() {
+    let db = create_memory_db().await;
+    let user_id = 1310;
+    let defaults = kws(&["Entspannt", "Übermütig"]);
+
+    add_keywords_at(
+        &db,
+        user_id,
+        "2026-10-01 10:00",
+        &["entspannt", "ÜBERMÜTIG", "dusche"],
+    )
+    .await;
+    add_keywords_at(&db, user_id, "2026-10-02 10:00", &["Dusche"]).await;
+    add_keywords_at(&db, user_id, "2026-10-03 10:00", &["Dusche"]).await;
+
+    // "Dusche" (2x) ranks above its case variant "dusche" (1x), which is left
+    // out; the case variants of the default keywords are left out as well
+    assert_eq!(
+        db.get_custom_keywords(user_id, &defaults, 10)
+            .await
+            .unwrap(),
+        kws(&["Dusche"])
+    );
+}
+
+#[tokio::test]
+async fn test_custom_keywords_never_include_other_users_keywords() {
+    let db = create_memory_db().await;
+    let user_a = 1320;
+    let user_b = 1321;
+    let user_without_entries = 1322;
+    let defaults = kws(&["Entspannt"]);
+
+    add_keywords_at(&db, user_a, "2026-10-01 10:00", &["Dusche", "Entspannt"]).await;
+    // Another user's keywords: more frequent, more recent, one with the same name
+    for day in 2..=9 {
+        add_keywords_at(
+            &db,
+            user_b,
+            &format!("2026-10-0{} 10:00", day),
+            &["Geheim B", "Dusche", "Hotel B"],
+        )
+        .await;
+    }
+
+    assert_eq!(
+        db.get_custom_keywords(user_a, &defaults, 10).await.unwrap(),
+        kws(&["Dusche"])
+    );
+    assert_eq!(
+        db.get_custom_keywords(user_b, &defaults, 10).await.unwrap(),
+        kws(&["Dusche", "Geheim B", "Hotel B"])
+    );
+    // A user without entries gets nothing, however large the limit
+    assert!(db
+        .get_custom_keywords(user_without_entries, &defaults, 100)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn test_custom_keyword_ranking_ignores_other_users() {
+    let db = create_memory_db().await;
+    let user_a = 1330;
+    let user_b = 1331;
+
+    add_keywords_at(&db, user_a, "2026-10-01 10:00", &["Bad"]).await;
+    add_keywords_at(&db, user_a, "2026-10-02 10:00", &["Bad"]).await;
+    add_keywords_at(&db, user_a, "2026-10-03 10:00", &["Dusche"]).await;
+    // Another user's uses of "Dusche" must not move it above "Bad" for user A
+    for _ in 0..10 {
+        add_keywords_at(&db, user_b, "2026-10-05 10:00", &["Dusche"]).await;
+    }
+
+    assert_eq!(
+        db.get_custom_keywords(user_a, &[], 10).await.unwrap(),
+        kws(&["Bad", "Dusche"])
+    );
+    // Only one of user A's keywords fits: it is user A's most used one
+    assert_eq!(
+        db.get_custom_keywords(user_a, &[], 1).await.unwrap(),
+        kws(&["Bad"])
+    );
+}
+
+#[tokio::test]
+async fn test_custom_keywords_ignore_deleted_entries_and_orphan_rows() {
+    // Without the foreign key cascade, only the explicit deletes and the join
+    // keep removed or orphaned keyword rows out of the result
+    let db = create_memory_db_without_foreign_keys().await;
+    let user_a = 1340;
+    let user_b = 1341;
+
+    let a1 = add_keywords_at(&db, user_a, "2026-10-01 10:00", &["Dusche"]).await;
+    let a2 = add_keywords_at(&db, user_a, "2026-10-02 10:00", &["Bad"]).await;
+    add_keywords_at(&db, user_b, "2026-10-03 10:00", &["Geheim B"]).await;
+
+    // A keyword row whose entry does not exist (e.g. left behind by an older version)
+    sqlx::query(
+        "INSERT INTO entry_keywords (entry_id, keyword, position) VALUES (9999, 'Verwaist', 0);",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(
+        db.get_custom_keywords(user_a, &[], 10).await.unwrap(),
+        kws(&["Bad", "Dusche"])
+    );
+
+    // Another user cannot delete user A's entry
+    assert!(!db.delete_entry(a1, user_b).await.unwrap());
+    assert_eq!(db.delete_entries(&[a2], user_a).await.unwrap(), 1);
+
+    assert_eq!(
+        db.get_custom_keywords(user_a, &[], 10).await.unwrap(),
+        kws(&["Dusche"])
+    );
+    assert_eq!(
+        db.get_custom_keywords(user_b, &[], 10).await.unwrap(),
+        kws(&["Geheim B"])
+    );
+    for user_id in [user_a, user_b, 0, 9999] {
+        let custom = db.get_custom_keywords(user_id, &[], 100).await.unwrap();
+        assert!(!custom.contains(&"Verwaist".to_string()), "{}", user_id);
+    }
+}
+
+#[tokio::test]
+async fn test_custom_keywords_from_backfilled_legacy_entries_stay_per_user() {
+    let db = create_memory_db().await;
+    let user_a = 1350;
+    let user_b = 1351;
+
+    // Entries saved by v1.2.0 only have the legacy keywords column; the
+    // backfill in init_db links each keyword row to its own entry
+    sqlx::query(
+        r#"
+        INSERT INTO entries (user_id, type, timestamp, keywords, created_at)
+        VALUES
+            (?, 'detailed', '2026-09-01 10:00', 'Alt A, Entspannt', '2026-09-01T10:00:00Z'),
+            (?, 'detailed', '2026-09-02 10:00', 'Alt B', '2026-09-02T10:00:00Z');
+        "#,
+    )
+    .bind(user_a)
+    .bind(user_b)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.init_db().await.unwrap();
+
+    let defaults = kws(&["Entspannt"]);
+    assert_eq!(
+        db.get_custom_keywords(user_a, &defaults, 10).await.unwrap(),
+        kws(&["Alt A"])
+    );
+    assert_eq!(
+        db.get_custom_keywords(user_b, &defaults, 10).await.unwrap(),
+        kws(&["Alt B"])
+    );
+}

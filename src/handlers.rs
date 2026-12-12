@@ -15,8 +15,8 @@ use crate::config::Config;
 use crate::database::Database;
 use crate::keyboards::*;
 use crate::models::{
-    DraftEntry, Entry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
-    MAX_PARTNER_NAME_LENGTH,
+    DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
+    MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
 };
 use crate::utils::{
     format_detailed_summary, format_entries_list_text, format_statistics_text, generate_csv_export,
@@ -69,8 +69,12 @@ pub enum State {
         draft: DraftEntry,
         last_keyboard_msg_id: Option<i32>,
     },
+    /// Keyword selection. The shown options are the default keywords from
+    /// the configuration followed by `custom_keywords`, this user's own
+    /// keywords (see `keyword_options`); `selected` holds indices into them.
     Keywords {
         draft: DraftEntry,
+        custom_keywords: Vec<String>,
         selected: BTreeSet<usize>,
         last_keyboard_msg_id: Option<i32>,
     },
@@ -217,12 +221,18 @@ async fn edit_to_location_step(
 }
 
 /// Prompt shown above the keyword selection keyboard.
-pub const KEYWORDS_PROMPT_TEXT: &str =
-    "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:";
+pub const KEYWORDS_PROMPT_TEXT: &str = "🏷️ Welche Stichworte passen? Wähle beliebig viele aus \
+    oder schick ein neues Stichwort als Nachricht. Tippe dann auf Weiter:";
 
-/// Hint sent when the user types text instead of using the keyword buttons.
-pub const KEYWORDS_TEXT_HINT: &str = "⚠️ <b>Bitte die Buttons verwenden!</b>\n\n\
-    Bitte wähle die Stichworte über die Buttons aus und tippe dann auf <b>➡️ Weiter</b>:";
+/// Hint sent when a message in the keyword step contains no keyword (no text,
+/// or only separators and whitespace).
+pub const KEYWORDS_TEXT_HINT: &str = "⚠️ <b>Kein Stichwort erkannt!</b>\n\n\
+    Schick ein neues Stichwort als Text (mehrere mit Komma getrennt) oder wähle \
+    über die Buttons aus und tippe dann auf <b>➡️ Weiter</b>:";
+
+/// Prompt below the feedback after keywords were typed in.
+pub const KEYWORDS_FOLLOW_UP_PROMPT: &str = "🏷️ Wähle weitere Stichworte aus oder schick \
+    noch eins. Tippe dann auf <b>➡️ Weiter</b>:";
 
 /// Alert shown when a keyword button is pressed but no keyword selection is active.
 pub const KEYWORDS_INACTIVE_ALERT: &str =
@@ -243,41 +253,221 @@ pub fn is_current_keyboard(state_msg_id: Option<i32>, callback_msg_id: i32) -> b
 pub const DESCRIPTION_PROMPT_TEXT: &str = "📝 Möchtest du noch eine Beschreibung hinzufügen? Schicke einfach eine Nachricht oder klicke auf Fertigstellen:";
 
 /// Parse a keyword toggle callback (e.g. "KW_TOGGLE_3") into a valid index.
-/// Returns `None` for malformed data or indices outside the shown keywords.
-pub fn parse_keyword_toggle_index(data: &str, keyword_count: usize) -> Option<usize> {
+/// Returns `None` for malformed data or indices outside the `option_count`
+/// shown keyword options.
+pub fn parse_keyword_toggle_index(data: &str, option_count: usize) -> Option<usize> {
     let idx = data
         .strip_prefix(KEYWORD_TOGGLE_PREFIX)?
         .parse::<usize>()
         .ok()?;
-    (idx < keyword_count.min(MAX_KEYWORDS)).then_some(idx)
+    (idx < option_count.min(MAX_SHOWN_KEYWORDS)).then_some(idx)
 }
 
-/// Return the selected keywords in configuration order, ignoring unknown indices.
-pub fn selected_keywords(keywords: &[String], selected: &BTreeSet<usize>) -> Vec<String> {
-    keywords
+/// Return the selected keyword options in display order, ignoring unknown indices.
+pub fn selected_keywords(options: &[String], selected: &BTreeSet<usize>) -> Vec<String> {
+    options
         .iter()
-        .take(MAX_KEYWORDS)
+        .take(MAX_SHOWN_KEYWORDS)
         .enumerate()
         .filter(|(idx, _)| selected.contains(idx))
         .map(|(_, keyword)| keyword.clone())
         .collect()
 }
 
+/// The keyword options of the keyword step in button order: up to
+/// `MAX_DEFAULT_KEYWORDS` default keywords from the configuration, then up to
+/// `MAX_CUSTOM_KEYWORDS` custom keywords of the user. The indices of keyword
+/// buttons and of `State::Keywords::selected` refer to this list.
+pub fn keyword_options(default_keywords: &[String], custom_keywords: &[String]) -> Vec<String> {
+    default_keywords
+        .iter()
+        .take(MAX_DEFAULT_KEYWORDS)
+        .chain(custom_keywords.iter().take(MAX_CUSTOM_KEYWORDS))
+        .cloned()
+        .collect()
+}
+
+/// Load the custom keywords offered to `user_id` in the keyword step: the
+/// keywords saved in this user's own entries that are not shown default
+/// keywords, at most `MAX_CUSTOM_KEYWORDS`. Keywords of other users are never
+/// read. Without default keywords the step is skipped, so nothing is loaded.
+pub async fn prepare_keywords_step(
+    db: &Database,
+    user_id: i64,
+    default_keywords: &[String],
+) -> Result<Vec<String>, crate::database::DbError> {
+    if default_keywords.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shown_defaults = &default_keywords[..default_keywords.len().min(MAX_DEFAULT_KEYWORDS)];
+    db.get_custom_keywords(user_id, shown_defaults, MAX_CUSTOM_KEYWORDS)
+        .await
+}
+
+/// Result of `add_typed_keywords`, used for the reply to the typed message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypedKeywords {
+    /// New custom keywords, appended to the options and selected.
+    pub added: Vec<String>,
+    /// Keywords that were already shown (default or custom) and are now selected.
+    pub selected: Vec<String>,
+    /// Number of typed keywords longer than `MAX_KEYWORD_LENGTH` characters.
+    pub too_long: usize,
+    /// New keywords that did not fit because all shown custom keywords are selected.
+    pub no_room: Vec<String>,
+}
+
+impl TypedKeywords {
+    /// True if the message contained no keyword at all.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.selected.is_empty()
+            && self.too_long == 0
+            && self.no_room.is_empty()
+    }
+}
+
+/// Add keywords typed in during the keyword step to the selection.
+///
+/// `input` may contain several keywords separated by commas or line breaks;
+/// each one is trimmed and empty items are skipped. A keyword that matches a
+/// shown option case-insensitively selects that option. Any other keyword with
+/// at most `MAX_KEYWORD_LENGTH` characters is appended to `custom_keywords` as
+/// a new custom keyword and selected.
+///
+/// If `MAX_CUSTOM_KEYWORDS` custom keywords are shown already, the last one
+/// that is not selected makes room (it stays in the user's saved entries). If
+/// all of them are selected, the new keyword is rejected (`no_room`). Indices
+/// in `selected` keep pointing at the same keywords.
+pub fn add_typed_keywords(
+    input: &str,
+    default_keywords: &[String],
+    custom_keywords: &mut Vec<String>,
+    selected: &mut BTreeSet<usize>,
+) -> TypedKeywords {
+    let default_count = default_keywords.len().min(MAX_DEFAULT_KEYWORDS);
+    custom_keywords.truncate(MAX_CUSTOM_KEYWORDS);
+    let mut result = TypedKeywords::default();
+
+    for item in input.split([',', '\n']) {
+        let keyword = item.trim();
+        if keyword.is_empty() {
+            continue;
+        }
+        if keyword.chars().count() > MAX_KEYWORD_LENGTH {
+            result.too_long += 1;
+            continue;
+        }
+
+        let lowered = keyword.to_lowercase();
+        let options = keyword_options(default_keywords, custom_keywords);
+        if let Some(idx) = options.iter().position(|o| o.to_lowercase() == lowered) {
+            selected.insert(idx);
+            let name = &options[idx];
+            if !result.added.contains(name) && !result.selected.contains(name) {
+                result.selected.push(name.clone());
+            }
+            continue;
+        }
+
+        if custom_keywords.len() >= MAX_CUSTOM_KEYWORDS {
+            let unselected = (0..custom_keywords.len())
+                .rev()
+                .find(|i| !selected.contains(&(default_count + i)));
+            let Some(free) = unselected else {
+                if !result.no_room.iter().any(|k| k.to_lowercase() == lowered) {
+                    result.no_room.push(keyword.to_string());
+                }
+                continue;
+            };
+            custom_keywords.remove(free);
+            let removed = default_count + free;
+            *selected = selected
+                .iter()
+                .filter(|&&idx| idx != removed)
+                .map(|&idx| if idx > removed { idx - 1 } else { idx })
+                .collect();
+        }
+
+        custom_keywords.push(keyword.to_string());
+        selected.insert(default_count + custom_keywords.len() - 1);
+        result.added.push(keyword.to_string());
+    }
+
+    result
+}
+
+/// Maximum number of rejected keywords named in the reply to typed keywords.
+pub const TYPED_KEYWORDS_REPLY_NAME_LIMIT: usize = 5;
+
+/// Format the HTML reply to keywords typed in during the keyword step.
+pub fn format_typed_keywords_reply(result: &TypedKeywords) -> String {
+    if result.is_empty() {
+        return KEYWORDS_TEXT_HINT.to_string();
+    }
+
+    let names = |keywords: &[String]| {
+        keywords
+            .iter()
+            .map(|k| format!("<b>{}</b>", html_escape::encode_text(k)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut lines = Vec::new();
+    if !result.added.is_empty() {
+        lines.push(format!("✅ Neu hinzugefügt: {}", names(&result.added)));
+    }
+    if !result.selected.is_empty() {
+        lines.push(format!("☑️ Ausgewählt: {}", names(&result.selected)));
+    }
+    match result.too_long {
+        0 => {}
+        1 => lines.push(format!(
+            "⚠️ Ein Stichwort ist zu lang (max. {} Zeichen) und wurde nicht übernommen.",
+            MAX_KEYWORD_LENGTH
+        )),
+        n => lines.push(format!(
+            "⚠️ {} Stichworte sind zu lang (max. {} Zeichen) und wurden nicht übernommen.",
+            n, MAX_KEYWORD_LENGTH
+        )),
+    }
+    if !result.no_room.is_empty() {
+        // A pasted list can be long: name only the first ones, so the reply
+        // stays far below Telegram's message length limit
+        let shown = result.no_room.len().min(TYPED_KEYWORDS_REPLY_NAME_LIMIT);
+        let mut rejected = names(&result.no_room[..shown]);
+        if result.no_room.len() > shown {
+            rejected.push_str(&format!(" und {} weitere", result.no_room.len() - shown));
+        }
+        lines.push(format!(
+            "⚠️ Kein Platz mehr für {}: Es passen höchstens {} eigene Stichworte in die \
+            Auswahl, und alle sind ausgewählt. Wähle eines ab, um ein neues hinzuzufügen.",
+            rejected, MAX_CUSTOM_KEYWORDS
+        ));
+    }
+
+    format!("{}\n\n{}", lines.join("\n"), KEYWORDS_FOLLOW_UP_PROMPT)
+}
+
 /// Build the draft to persist when "✅ Fertigstellen" is pressed in `state`.
 ///
 /// In `State::Keywords` the current selection counts as completing the keyword
-/// step (`Some`, possibly empty). Every other entry step keeps the draft's
-/// keywords as they are, so they stay `None` if the keyword step was never
-/// reached. States without a draft (including `State::DeleteConfirm`, whose
+/// step (`Some`, possibly empty); `default_keywords` and the state's custom
+/// keywords form the options the selection refers to. Every other entry step
+/// keeps the draft's keywords as they are, so they stay `None` if the keyword
+/// step was never reached. States without a draft (including `State::DeleteConfirm`, whose
 /// IDs are never used here) yield an empty detailed draft.
-pub fn draft_for_finish(state: State, keywords: &[String]) -> DraftEntry {
+pub fn draft_for_finish(state: State, default_keywords: &[String]) -> DraftEntry {
     match state {
         State::Keywords {
             mut draft,
+            custom_keywords,
             selected,
             ..
         } => {
-            draft.keywords = Some(selected_keywords(keywords, &selected));
+            let options = keyword_options(default_keywords, &custom_keywords);
+            draft.keywords = Some(selected_keywords(&options, &selected));
             draft
         }
         State::DateTime { draft, .. }
@@ -327,20 +517,25 @@ pub fn restored_delete_selection(
 }
 
 /// Determine the step after the quality rating: the keyword selection if
-/// keywords are configured, otherwise directly the description step.
+/// default keywords are configured, otherwise directly the description step.
+/// The keyword selection offers the default keywords and `custom_keywords`
+/// (this user's own, from `prepare_keywords_step`), none of them selected.
 pub fn state_after_quality(
     draft: DraftEntry,
-    keywords: &[String],
+    default_keywords: &[String],
+    mut custom_keywords: Vec<String>,
     last_keyboard_msg_id: Option<i32>,
 ) -> State {
-    if keywords.is_empty() {
+    if default_keywords.is_empty() {
         State::Description {
             draft,
             last_keyboard_msg_id,
         }
     } else {
+        custom_keywords.truncate(MAX_CUSTOM_KEYWORDS);
         State::Keywords {
             draft,
+            custom_keywords,
             selected: BTreeSet::new(),
             last_keyboard_msg_id,
         }
@@ -423,7 +618,9 @@ pub async fn handle_command(
                 • <code>/orgasmus</code>: Startet die geführte Eingabe.\n\
                   - <b>Einfach:</b> Speichert sofort mit aktuellem Datum &amp; Uhrzeit.\n\
                   - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10), Stichworten und Notizen.\n\
-                  - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele vordefinierte Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
+                  - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. \
+                  Eigene Stichworte schickst du einfach als Nachricht (mehrere mit Komma getrennt): Sie werden sofort ausgewählt \
+                  und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst). Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
                   - In jedem Schritt kannst du mit <b>✅ Fertigstellen</b> vorzeitig speichern oder mit <b>❌ Abbruch</b> abbrechen.\n\n\
                 • <code>/liste</code> (oder <code>/letzte</code>): Zeigt die letzten 10 protokollierten Einträge an.\n\
                 • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an, \
@@ -814,25 +1011,41 @@ pub async fn handle_location_message(
     Ok(())
 }
 
-/// Handle text message in State::Keywords: keywords are only selectable via buttons.
+/// Handle text message in State::Keywords: the text adds new custom keywords
+/// (several separated by commas), which are shown and preselected in a new
+/// keyword keyboard. Only this chat's dialogue state is read and changed.
 pub async fn handle_keywords_message(
     bot: Bot,
     msg: Message,
     dialogue: MyDialogue,
     config: Arc<Config>,
-    (draft, selected, last_msg_id): (DraftEntry, BTreeSet<usize>, Option<i32>),
+    (draft, mut custom_keywords, mut selected, last_msg_id): (
+        DraftEntry,
+        Vec<String>,
+        BTreeSet<usize>,
+        Option<i32>,
+    ),
 ) -> HandlerResult {
     clear_previous_keyboard(&bot, msg.chat.id, last_msg_id).await;
 
+    let typed = add_typed_keywords(
+        msg.text().unwrap_or(""),
+        &config.keywords,
+        &mut custom_keywords,
+        &mut selected,
+    );
+    let options = keyword_options(&config.keywords, &custom_keywords);
+
     let sent = bot
-        .send_message(msg.chat.id, KEYWORDS_TEXT_HINT)
+        .send_message(msg.chat.id, format_typed_keywords_reply(&typed))
         .parse_mode(ParseMode::Html)
-        .reply_markup(get_keywords_keyboard(&config.keywords, &selected))
+        .reply_markup(get_keywords_keyboard(&options, &selected))
         .await?;
 
     dialogue
         .update(State::Keywords {
             draft,
+            custom_keywords,
             selected,
             last_keyboard_msg_id: Some(sent.id.0),
         })
@@ -1218,12 +1431,22 @@ pub async fn handle_callback_query(
 
             draft.quality = Some(quality_val);
 
-            // Keyword selection follows only if keywords are configured
-            let next_state = state_after_quality(draft, &config.keywords, Some(message_id.0));
+            // Keyword selection follows only if keywords are configured. It
+            // offers the default keywords and this user's own custom keywords.
+            let custom_keywords = prepare_keywords_step(&db, user_id, &config.keywords).await?;
+            let next_state =
+                state_after_quality(draft, &config.keywords, custom_keywords, Some(message_id.0));
             let (prompt, keyboard) = match &next_state {
-                State::Keywords { selected, .. } => (
+                State::Keywords {
+                    custom_keywords,
+                    selected,
+                    ..
+                } => (
                     KEYWORDS_PROMPT_TEXT,
-                    get_keywords_keyboard(&config.keywords, selected),
+                    get_keywords_keyboard(
+                        &keyword_options(&config.keywords, custom_keywords),
+                        selected,
+                    ),
                 ),
                 _ => (DESCRIPTION_PROMPT_TEXT, get_description_keyboard()),
             };
@@ -1240,12 +1463,13 @@ pub async fn handle_callback_query(
     // 13. Keywords: toggle a keyword selection
     if data.starts_with(KEYWORD_TOGGLE_PREFIX) {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (draft, mut selected, last_keyboard_msg_id) = match current_state {
+        let (draft, custom_keywords, mut selected, last_keyboard_msg_id) = match current_state {
             State::Keywords {
                 draft,
+                custom_keywords,
                 selected,
                 last_keyboard_msg_id,
-            } => (draft, selected, last_keyboard_msg_id),
+            } => (draft, custom_keywords, selected, last_keyboard_msg_id),
             _ => {
                 bot.answer_callback_query(q.id.clone())
                     .text(KEYWORDS_INACTIVE_ALERT)
@@ -1271,7 +1495,8 @@ pub async fn handle_callback_query(
 
         bot.answer_callback_query(q.id.clone()).await?;
 
-        let Some(idx) = parse_keyword_toggle_index(data, config.keywords.len()) else {
+        let options = keyword_options(&config.keywords, &custom_keywords);
+        let Some(idx) = parse_keyword_toggle_index(data, options.len()) else {
             log::warn!("Keyword toggle callback out of bounds: {}", data);
             return Ok(());
         };
@@ -1281,12 +1506,13 @@ pub async fn handle_callback_query(
         }
 
         bot.edit_message_reply_markup(chat_id, message_id)
-            .reply_markup(get_keywords_keyboard(&config.keywords, &selected))
+            .reply_markup(get_keywords_keyboard(&options, &selected))
             .await?;
 
         dialogue
             .update(State::Keywords {
                 draft,
+                custom_keywords,
                 selected,
                 last_keyboard_msg_id: Some(message_id.0),
             })
@@ -1297,12 +1523,13 @@ pub async fn handle_callback_query(
     // 14. Keywords: selection finished, continue with the description
     if data == KEYWORDS_DONE {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (mut draft, selected, last_keyboard_msg_id) = match current_state {
+        let (mut draft, custom_keywords, selected, last_keyboard_msg_id) = match current_state {
             State::Keywords {
                 draft,
+                custom_keywords,
                 selected,
                 last_keyboard_msg_id,
-            } => (draft, selected, last_keyboard_msg_id),
+            } => (draft, custom_keywords, selected, last_keyboard_msg_id),
             _ => {
                 bot.answer_callback_query(q.id.clone())
                     .text(KEYWORDS_INACTIVE_ALERT)
@@ -1327,7 +1554,8 @@ pub async fn handle_callback_query(
         }
 
         bot.answer_callback_query(q.id.clone()).await?;
-        draft.keywords = Some(selected_keywords(&config.keywords, &selected));
+        let options = keyword_options(&config.keywords, &custom_keywords);
+        draft.keywords = Some(selected_keywords(&options, &selected));
 
         return edit_to_description_step(&bot, chat_id, message_id, &dialogue, draft).await;
     }
