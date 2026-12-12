@@ -11,10 +11,20 @@ pub const MAX_LOCATION_LENGTH: usize = 100;
 /// Maximum allowed length for description notes.
 pub const MAX_DESCRIPTION_LENGTH: usize = 300;
 
-/// Maximum number of configurable keywords offered in the keyword selection step.
-pub const MAX_KEYWORDS: usize = 10;
+/// Maximum number of default keywords (from `KEYWORDS` in the configuration)
+/// offered in the keyword selection step.
+pub const MAX_DEFAULT_KEYWORDS: usize = 5;
 
-/// Maximum allowed length (in characters) of a single configured keyword.
+/// Maximum number of a user's own (custom) keywords offered in the keyword
+/// selection step, in addition to the default keywords.
+pub const MAX_CUSTOM_KEYWORDS: usize = 10;
+
+/// Maximum number of keywords shown in the keyword selection step: the
+/// default keywords first, then the user's custom keywords.
+pub const MAX_SHOWN_KEYWORDS: usize = MAX_DEFAULT_KEYWORDS + MAX_CUSTOM_KEYWORDS;
+
+/// Maximum allowed length (in characters) of a single keyword, configured or
+/// typed in by the user.
 pub const MAX_KEYWORD_LENGTH: usize = 20;
 
 /// Separator used to store multiple selected keywords in a single database column.

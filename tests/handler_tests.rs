@@ -3,25 +3,29 @@ use std::collections::BTreeSet;
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    confirmed_delete_ids, draft_for_finish, format_user_log_fields, format_user_log_identifier,
-    get_location_prompt_text, get_partner_name_prompt_text, is_allowed_chat_type,
-    is_bot_added_to_group, is_callback_from_allowed_chat, is_command_for_this_bot,
-    is_current_keyboard, parse_keyword_toggle_index, prepare_location_step, prepare_partner_step,
+    add_typed_keywords, confirmed_delete_ids, draft_for_finish, format_typed_keywords_reply,
+    format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
+    get_partner_name_prompt_text, is_allowed_chat_type, is_bot_added_to_group,
+    is_callback_from_allowed_chat, is_command_for_this_bot, is_current_keyboard, keyword_options,
+    parse_keyword_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
     resolve_suggestion_index, restored_delete_selection, selected_keywords, state_after_quality,
-    Command, State, DELETE_CONFIRM_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_INACTIVE_ALERT,
-    KEYWORDS_PROMPT_TEXT, KEYWORDS_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
+    Command, State, TypedKeywords, DELETE_CONFIRM_INACTIVE_ALERT, GROUP_CHAT_NOTICE,
+    KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
+    KEYWORDS_STALE_MESSAGE_ALERT, KEYWORDS_TEXT_HINT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
-    ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL,
-    LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
+    get_keywords_keyboard, ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX,
+    LOCATION_MANUAL, LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
 };
 use orgasmus_tracker::models::{
-    DraftEntry, Entry, NewEntry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_LOCATION_LENGTH,
-    MAX_PARTNER_NAME_LENGTH,
+    DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
+    MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
 };
 use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
 use serde_json::{json, Value};
-use teloxide::types::{CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButtonKind};
+use teloxide::types::{
+    CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButtonKind, InlineKeyboardMarkup,
+};
 use teloxide::utils::command::BotCommands;
 use tempfile::NamedTempFile;
 
@@ -94,6 +98,7 @@ fn test_state_last_keyboard_msg_id() {
 
     let state_keywords = State::Keywords {
         draft: DraftEntry::default(),
+        custom_keywords: vec!["Dusche".to_string()],
         selected: BTreeSet::from([1]),
         last_keyboard_msg_id: Some(252),
     };
@@ -536,7 +541,8 @@ fn config_keywords() -> Vec<String> {
 fn test_keywords_prompt_text() {
     assert_eq!(
         KEYWORDS_PROMPT_TEXT,
-        "🏷️ Welche Stichworte passen? Wähle beliebig viele aus und tippe dann auf Weiter:"
+        "🏷️ Welche Stichworte passen? Wähle beliebig viele aus oder schick ein neues \
+        Stichwort als Nachricht. Tippe dann auf Weiter:"
     );
 }
 
@@ -570,19 +576,23 @@ fn test_keyword_callbacks_only_accepted_from_current_message() {
     };
 
     // The quality message (id 10) is edited into the keyword selection
-    let state = state_after_quality(draft, &config_keywords(), Some(10));
+    let state = state_after_quality(draft, &config_keywords(), Vec::new(), Some(10));
     assert!(is_current_keyboard(state.last_keyboard_msg_id(), 10));
     assert!(!is_current_keyboard(state.last_keyboard_msg_id(), 9));
 
     // Typing text re-sends the keyboard in a new message (id 11): the old one is stale
     let State::Keywords {
-        draft, selected, ..
+        draft,
+        custom_keywords,
+        selected,
+        ..
     } = state
     else {
         panic!("expected State::Keywords");
     };
     let resent = State::Keywords {
         draft,
+        custom_keywords,
         selected,
         last_keyboard_msg_id: Some(11),
     };
@@ -604,9 +614,18 @@ fn test_parse_keyword_toggle_index() {
     assert_eq!(parse_keyword_toggle_index(KEYWORDS_DONE, 4), None);
     assert_eq!(parse_keyword_toggle_index("LOC_IDX_0", 4), None);
 
-    // Indices beyond MAX_KEYWORDS are rejected even if more keywords were passed
-    let data = format!("{}{}", KEYWORD_TOGGLE_PREFIX, MAX_KEYWORDS);
-    assert_eq!(parse_keyword_toggle_index(&data, MAX_KEYWORDS + 5), None);
+    // The last shown option (default + custom keywords) is still valid
+    let last = format!("{}{}", KEYWORD_TOGGLE_PREFIX, MAX_SHOWN_KEYWORDS - 1);
+    assert_eq!(
+        parse_keyword_toggle_index(&last, MAX_SHOWN_KEYWORDS),
+        Some(MAX_SHOWN_KEYWORDS - 1)
+    );
+    // Indices beyond MAX_SHOWN_KEYWORDS are rejected even if more options were passed
+    let data = format!("{}{}", KEYWORD_TOGGLE_PREFIX, MAX_SHOWN_KEYWORDS);
+    assert_eq!(
+        parse_keyword_toggle_index(&data, MAX_SHOWN_KEYWORDS + 5),
+        None
+    );
 }
 
 #[test]
@@ -635,9 +654,26 @@ fn test_state_after_quality_with_and_without_keywords() {
 
     // Keywords configured -> keyword selection with empty selection
     assert_eq!(
-        state_after_quality(draft.clone(), &config_keywords(), Some(42)),
+        state_after_quality(draft.clone(), &config_keywords(), Vec::new(), Some(42)),
         State::Keywords {
             draft: draft.clone(),
+            custom_keywords: Vec::new(),
+            selected: BTreeSet::new(),
+            last_keyboard_msg_id: Some(42),
+        }
+    );
+
+    // The user's custom keywords are offered too, none of them preselected
+    assert_eq!(
+        state_after_quality(
+            draft.clone(),
+            &config_keywords(),
+            vec!["Dusche".to_string()],
+            Some(42)
+        ),
+        State::Keywords {
+            draft: draft.clone(),
+            custom_keywords: vec!["Dusche".to_string()],
             selected: BTreeSet::new(),
             last_keyboard_msg_id: Some(42),
         }
@@ -645,7 +681,7 @@ fn test_state_after_quality_with_and_without_keywords() {
 
     // No keywords configured -> step is skipped, straight to description
     assert_eq!(
-        state_after_quality(draft.clone(), &[], Some(42)),
+        state_after_quality(draft.clone(), &[], vec!["Dusche".to_string()], Some(42)),
         State::Description {
             draft,
             last_keyboard_msg_id: Some(42),
@@ -667,7 +703,7 @@ fn test_keyword_selection_flow() {
         mut draft,
         mut selected,
         ..
-    } = state_after_quality(draft, &keywords, Some(7))
+    } = state_after_quality(draft, &keywords, Vec::new(), Some(7))
     else {
         panic!("expected State::Keywords");
     };
@@ -759,6 +795,7 @@ fn test_draft_for_finish_in_keyword_step_completes_selection() {
     let empty = draft_for_finish(
         State::Keywords {
             draft: draft_with_keywords(None),
+            custom_keywords: Vec::new(),
             selected: BTreeSet::new(),
             last_keyboard_msg_id: Some(1),
         },
@@ -771,6 +808,7 @@ fn test_draft_for_finish_in_keyword_step_completes_selection() {
     let selected = draft_for_finish(
         State::Keywords {
             draft: draft_with_keywords(None),
+            custom_keywords: Vec::new(),
             selected: BTreeSet::from([2, 0]),
             last_keyboard_msg_id: Some(1),
         },
@@ -862,6 +900,7 @@ fn test_state_keywords_serde_round_trip() {
             keywords: Some(vec!["Spontan".to_string()]),
             ..Default::default()
         },
+        custom_keywords: vec!["Dusche".to_string(), "Abends".to_string()],
         selected: BTreeSet::from([0, 2]),
         last_keyboard_msg_id: Some(99),
     };
@@ -889,6 +928,413 @@ async fn test_add_entry_from_draft_keywords() {
 
     let entry = db.get_entry_by_id(id, 6006).await.unwrap().unwrap();
     assert_eq!(entry.keywords.as_deref(), Some("Intensiv, Spontan"));
+}
+
+// =============================================================================
+// Custom keywords in the keyword step
+// =============================================================================
+
+/// Button labels of the keyword buttons, without the ☑️/⬜ icon.
+fn keyword_button_labels(kb: &InlineKeyboardMarkup) -> Vec<String> {
+    kb.inline_keyboard
+        .iter()
+        .flatten()
+        .filter(|btn| {
+            matches!(&btn.kind, InlineKeyboardButtonKind::CallbackData(data)
+                if data.starts_with(KEYWORD_TOGGLE_PREFIX))
+        })
+        .map(|btn| btn.text.split_once(' ').unwrap().1.to_string())
+        .collect()
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+/// Custom keywords "C1" .. "C<count>".
+fn numbered_custom_keywords(count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("C{}", i)).collect()
+}
+
+#[test]
+fn test_keyword_options_defaults_first_then_custom_with_limits() {
+    assert_eq!(
+        keyword_options(&config_keywords(), &strings(&["Dusche", "Abends"])),
+        strings(&[
+            "Entspannt",
+            "Intensiv",
+            "Spontan",
+            "Romantisch",
+            "Dusche",
+            "Abends"
+        ])
+    );
+    assert!(keyword_options(&[], &[]).is_empty());
+
+    // At most 5 default and 10 custom keywords: 15 options
+    let defaults: Vec<String> = (1..=7).map(|i| format!("D{}", i)).collect();
+    let options = keyword_options(&defaults, &numbered_custom_keywords(12));
+    assert_eq!(options.len(), MAX_SHOWN_KEYWORDS);
+    assert_eq!(options[..MAX_DEFAULT_KEYWORDS], defaults[..5]);
+    assert_eq!(
+        options[MAX_DEFAULT_KEYWORDS..],
+        numbered_custom_keywords(MAX_CUSTOM_KEYWORDS)[..]
+    );
+}
+
+#[tokio::test]
+async fn test_prepare_keywords_step_dynamic_and_isolated() {
+    let (db, _tmp) = create_test_db().await;
+    let user_a = 7001;
+    let user_b = 7002;
+    let user_c = 7003;
+
+    for (user_id, keywords) in [
+        (user_a, strings(&["Dusche", "Entspannt"])),
+        (user_a, strings(&["Dusche", "Abends"])),
+        (user_b, strings(&["Geheim B", "Intensiv"])),
+        (user_b, strings(&["Geheim B", "Dusche"])),
+        (user_b, strings(&["Geheim B"])),
+    ] {
+        db.add_entry(NewEntry {
+            user_id,
+            entry_type: "detailed",
+            timestamp: "2026-10-10 10:00",
+            keywords: &keywords,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    let custom_a = prepare_keywords_step(&db, user_a, &config_keywords())
+        .await
+        .unwrap();
+    assert_eq!(custom_a, strings(&["Dusche", "Abends"]));
+    let custom_b = prepare_keywords_step(&db, user_b, &config_keywords())
+        .await
+        .unwrap();
+    assert_eq!(custom_b, strings(&["Geheim B", "Dusche"]));
+    assert!(prepare_keywords_step(&db, user_c, &config_keywords())
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Without default keywords the step is skipped and nothing is loaded
+    assert!(prepare_keywords_step(&db, user_a, &[])
+        .await
+        .unwrap()
+        .is_empty());
+
+    // User A's keyboard shows the defaults and only user A's own keywords
+    let State::Keywords {
+        custom_keywords,
+        selected,
+        ..
+    } = state_after_quality(DraftEntry::default(), &config_keywords(), custom_a, Some(1))
+    else {
+        panic!("expected State::Keywords");
+    };
+    let kb_a = get_keywords_keyboard(
+        &keyword_options(&config_keywords(), &custom_keywords),
+        &selected,
+    );
+    assert_eq!(
+        keyword_button_labels(&kb_a),
+        strings(&[
+            "Entspannt",
+            "Intensiv",
+            "Spontan",
+            "Romantisch",
+            "Dusche",
+            "Abends"
+        ])
+    );
+    assert!(kb_a
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .all(|btn| !btn.text.contains("Geheim")));
+}
+
+#[test]
+fn test_add_typed_keywords_adds_and_preselects_new_keyword() {
+    let defaults = config_keywords();
+    let mut custom = strings(&["Dusche"]);
+    let mut selected = BTreeSet::from([0]);
+
+    let result = add_typed_keywords("  Abends ", &defaults, &mut custom, &mut selected);
+
+    assert_eq!(
+        result,
+        TypedKeywords {
+            added: strings(&["Abends"]),
+            ..Default::default()
+        }
+    );
+    assert_eq!(custom, strings(&["Dusche", "Abends"]));
+    // "Abends" is option 5 (4 defaults, then "Dusche") and preselected
+    assert_eq!(selected, BTreeSet::from([0, 5]));
+    let options = keyword_options(&defaults, &custom);
+    assert_eq!(
+        selected_keywords(&options, &selected),
+        strings(&["Entspannt", "Abends"])
+    );
+
+    // Its button can be toggled off again like any other keyword
+    let idx = parse_keyword_toggle_index("KW_TOGGLE_5", options.len()).unwrap();
+    assert!(selected.remove(&idx));
+    assert_eq!(
+        selected_keywords(&options, &selected),
+        strings(&["Entspannt"])
+    );
+}
+
+#[test]
+fn test_add_typed_keywords_selects_existing_options_case_insensitively() {
+    let defaults = config_keywords();
+    let mut custom = strings(&["Dusche"]);
+    let mut selected = BTreeSet::from([1]);
+
+    let result = add_typed_keywords(
+        "entspannt, DUSCHE, Intensiv",
+        &defaults,
+        &mut custom,
+        &mut selected,
+    );
+
+    // Nothing new: the shown options keep their spelling and get selected
+    assert_eq!(
+        result,
+        TypedKeywords {
+            selected: strings(&["Entspannt", "Dusche", "Intensiv"]),
+            ..Default::default()
+        }
+    );
+    assert_eq!(custom, strings(&["Dusche"]));
+    assert_eq!(selected, BTreeSet::from([0, 1, 4]));
+}
+
+#[test]
+fn test_add_typed_keywords_splits_trims_and_validates() {
+    let defaults = config_keywords();
+    let mut custom = Vec::new();
+    let mut selected = BTreeSet::new();
+    let too_long = "X".repeat(MAX_KEYWORD_LENGTH + 1);
+    // Length is counted in characters: 20 umlauts are fine
+    let max_len_umlauts = "ä".repeat(MAX_KEYWORD_LENGTH);
+    let input = format!(
+        " Abends ,, \n Im Urlaub\n<b>&</b>,{},{}, abends ,",
+        too_long, max_len_umlauts
+    );
+
+    let result = add_typed_keywords(&input, &defaults, &mut custom, &mut selected);
+
+    let expected_custom = vec![
+        "Abends".to_string(),
+        "Im Urlaub".to_string(),
+        "<b>&</b>".to_string(),
+        max_len_umlauts,
+    ];
+    assert_eq!(result.added, expected_custom);
+    // "abends" matches the keyword just added and is not reported twice
+    assert!(result.selected.is_empty());
+    assert_eq!(result.too_long, 1);
+    assert!(result.no_room.is_empty());
+    assert_eq!(custom, expected_custom);
+    assert_eq!(selected, BTreeSet::from([4, 5, 6, 7]));
+
+    // Messages without any keyword change nothing
+    for input in ["", "   ", " , ,\n ,"] {
+        let mut custom = strings(&["Dusche"]);
+        let mut selected = BTreeSet::from([4]);
+        let result = add_typed_keywords(input, &defaults, &mut custom, &mut selected);
+        assert!(result.is_empty(), "{:?}", input);
+        assert_eq!(custom, strings(&["Dusche"]));
+        assert_eq!(selected, BTreeSet::from([4]));
+    }
+}
+
+#[test]
+fn test_add_typed_keywords_replaces_last_unselected_custom_keyword_when_full() {
+    let defaults = config_keywords();
+    let mut custom = numbered_custom_keywords(MAX_CUSTOM_KEYWORDS);
+    // Options: 0-3 defaults, 4 = C1 .. 13 = C10; "Intensiv", C1 and C10 are selected
+    let mut selected = BTreeSet::from([1, 4, 13]);
+
+    let result = add_typed_keywords("Neu", &defaults, &mut custom, &mut selected);
+
+    assert_eq!(result.added, strings(&["Neu"]));
+    // C9, the last custom keyword that is not selected, makes room
+    assert_eq!(
+        custom,
+        strings(&["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "Neu"])
+    );
+    assert_eq!(custom.len(), MAX_CUSTOM_KEYWORDS);
+    // The selection still refers to the same keywords
+    let options = keyword_options(&defaults, &custom);
+    assert_eq!(
+        selected_keywords(&options, &selected),
+        strings(&["Intensiv", "C1", "C10", "Neu"])
+    );
+}
+
+#[test]
+fn test_add_typed_keywords_rejects_new_keyword_when_all_custom_selected() {
+    let defaults = config_keywords();
+    let mut custom = numbered_custom_keywords(MAX_CUSTOM_KEYWORDS);
+    let mut selected: BTreeSet<usize> = (4..4 + MAX_CUSTOM_KEYWORDS).collect();
+    let selected_before = selected.clone();
+
+    let result = add_typed_keywords("Neu, neu, Entspannt", &defaults, &mut custom, &mut selected);
+
+    // The new keyword is rejected once; selecting a shown option still works
+    assert_eq!(result.no_room, strings(&["Neu"]));
+    assert!(result.added.is_empty());
+    assert_eq!(result.selected, strings(&["Entspannt"]));
+    assert_eq!(custom, numbered_custom_keywords(MAX_CUSTOM_KEYWORDS));
+    let mut expected = selected_before;
+    expected.insert(0);
+    assert_eq!(selected, expected);
+}
+
+#[test]
+fn test_format_typed_keywords_reply() {
+    // No keyword at all: the hint
+    assert_eq!(
+        format_typed_keywords_reply(&TypedKeywords::default()),
+        KEYWORDS_TEXT_HINT
+    );
+
+    let reply = format_typed_keywords_reply(&TypedKeywords {
+        added: strings(&["Abends", "<b>&"]),
+        selected: strings(&["Entspannt"]),
+        too_long: 1,
+        no_room: Vec::new(),
+    });
+    assert_eq!(
+        reply,
+        format!(
+            "✅ Neu hinzugefügt: <b>Abends</b>, <b>&lt;b&gt;&amp;</b>\n\
+             ☑️ Ausgewählt: <b>Entspannt</b>\n\
+             ⚠️ Ein Stichwort ist zu lang (max. 20 Zeichen) und wurde nicht übernommen.\n\n{}",
+            KEYWORDS_FOLLOW_UP_PROMPT
+        )
+    );
+
+    let reply = format_typed_keywords_reply(&TypedKeywords {
+        too_long: 2,
+        no_room: strings(&["Neu"]),
+        ..Default::default()
+    });
+    assert!(reply
+        .contains("⚠️ 2 Stichworte sind zu lang (max. 20 Zeichen) und wurden nicht übernommen."));
+    assert!(reply.contains("⚠️ Kein Platz mehr für <b>Neu</b>: Es passen höchstens 10 eigene"));
+    assert!(reply.ends_with(KEYWORDS_FOLLOW_UP_PROMPT));
+}
+
+#[test]
+fn test_typed_keywords_reply_stays_short_for_long_pasted_lists() {
+    let defaults = config_keywords();
+    let mut custom = numbered_custom_keywords(MAX_CUSTOM_KEYWORDS);
+    let mut selected: BTreeSet<usize> = (4..4 + MAX_CUSTOM_KEYWORDS).collect();
+    let pasted = (1..=1000)
+        .map(|i| format!("Wort{}", i))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let result = add_typed_keywords(&pasted, &defaults, &mut custom, &mut selected);
+    assert_eq!(result.no_room.len(), 1000);
+
+    let reply = format_typed_keywords_reply(&result);
+    // Telegram rejects messages longer than 4096 characters
+    assert!(reply.chars().count() < 1000, "{}", reply.chars().count());
+    assert!(reply.contains(
+        "Kein Platz mehr für <b>Wort1</b>, <b>Wort2</b>, <b>Wort3</b>, <b>Wort4</b>, \
+         <b>Wort5</b> und 995 weitere:"
+    ));
+}
+
+#[test]
+fn test_draft_for_finish_in_keyword_step_includes_custom_keywords() {
+    let finished = draft_for_finish(
+        State::Keywords {
+            draft: draft_with_keywords(None),
+            custom_keywords: strings(&["Dusche", "Abends"]),
+            selected: BTreeSet::from([5, 1]),
+            last_keyboard_msg_id: Some(1),
+        },
+        &config_keywords(),
+    );
+    // Stored in button order: default keywords first, then custom keywords
+    assert_eq!(finished.keywords, Some(strings(&["Intensiv", "Abends"])));
+    assert!(format_detailed_summary(&finished).contains("🏷️ <b>Stichworte:</b> Intensiv, Abends"));
+}
+
+#[tokio::test]
+async fn test_typed_custom_keyword_is_offered_again_only_to_its_user() {
+    let (db, _tmp) = create_test_db().await;
+    let user_a = 7101;
+    let user_b = 7102;
+    let defaults = config_keywords();
+
+    // User A types a custom keyword in the keyword step and saves the entry
+    let custom = prepare_keywords_step(&db, user_a, &defaults).await.unwrap();
+    let State::Keywords {
+        mut draft,
+        mut custom_keywords,
+        mut selected,
+        ..
+    } = state_after_quality(draft_with_keywords(None), &defaults, custom, Some(1))
+    else {
+        panic!("expected State::Keywords");
+    };
+    add_typed_keywords("Dusche", &defaults, &mut custom_keywords, &mut selected);
+    draft.keywords = Some(selected_keywords(
+        &keyword_options(&defaults, &custom_keywords),
+        &selected,
+    ));
+    db.add_entry(NewEntry {
+        user_id: user_a,
+        entry_type: "detailed",
+        timestamp: draft.timestamp.as_deref().unwrap(),
+        keywords: draft.keywords.as_deref().unwrap(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    // The next entry of user A offers it again, user B never sees it
+    assert_eq!(
+        prepare_keywords_step(&db, user_a, &defaults).await.unwrap(),
+        strings(&["Dusche"])
+    );
+    let custom_b = prepare_keywords_step(&db, user_b, &defaults).await.unwrap();
+    assert!(custom_b.is_empty());
+
+    // User B typing the same word creates user B's own keyword, not a link to A's
+    let mut custom_b = custom_b;
+    let mut selected_b = BTreeSet::new();
+    let result = add_typed_keywords("dusche", &defaults, &mut custom_b, &mut selected_b);
+    assert_eq!(result.added, strings(&["dusche"]));
+    db.add_entry(NewEntry {
+        user_id: user_b,
+        entry_type: "detailed",
+        timestamp: "2026-10-21 18:00",
+        keywords: &selected_keywords(&keyword_options(&defaults, &custom_b), &selected_b),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        prepare_keywords_step(&db, user_a, &defaults).await.unwrap(),
+        strings(&["Dusche"])
+    );
+    assert_eq!(
+        prepare_keywords_step(&db, user_b, &defaults).await.unwrap(),
+        strings(&["dusche"])
+    );
 }
 
 // =============================================================================
@@ -956,6 +1402,7 @@ fn test_confirmed_delete_ids_none_without_active_prompt() {
         },
         State::Keywords {
             draft: draft.clone(),
+            custom_keywords: Vec::new(),
             selected: BTreeSet::from([0]),
             last_keyboard_msg_id: Some(42),
         },

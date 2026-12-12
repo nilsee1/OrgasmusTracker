@@ -5,7 +5,7 @@ use std::env;
 use std::str::FromStr;
 use thiserror::Error;
 
-use crate::models::{MAX_KEYWORDS, MAX_KEYWORD_LENGTH};
+use crate::models::{MAX_DEFAULT_KEYWORDS, MAX_KEYWORD_LENGTH};
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -105,7 +105,7 @@ impl Config {
 /// Items are trimmed and empty items dropped. Duplicates are removed
 /// case-insensitively, keeping the first occurrence and the original order.
 /// Items longer than `MAX_KEYWORD_LENGTH` characters are skipped, and at most
-/// `MAX_KEYWORDS` items are kept; both cases log a warning.
+/// `MAX_DEFAULT_KEYWORDS` items are kept; both cases log a warning.
 pub fn parse_keywords(raw: &str) -> Vec<String> {
     let mut keywords: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -132,7 +132,7 @@ pub fn parse_keywords(raw: &str) -> Vec<String> {
             continue;
         }
 
-        if keywords.len() >= MAX_KEYWORDS {
+        if keywords.len() >= MAX_DEFAULT_KEYWORDS {
             ignored_over_limit.push(cleaned);
             continue;
         }
@@ -143,7 +143,7 @@ pub fn parse_keywords(raw: &str) -> Vec<String> {
     if !ignored_over_limit.is_empty() {
         log::warn!(
             "KEYWORDS enthält mehr als {} Stichworte. Folgende werden ignoriert: {}",
-            MAX_KEYWORDS,
+            MAX_DEFAULT_KEYWORDS,
             ignored_over_limit.join(", ")
         );
     }

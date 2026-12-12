@@ -107,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .branch(
             dptree::case![State::Keywords {
                 draft,
+                custom_keywords,
                 selected,
                 last_keyboard_msg_id
             }]

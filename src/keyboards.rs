@@ -1,6 +1,6 @@
 //! Inline keyboard generators and callback constants for the bot.
 
-use crate::models::{Entry, MAX_KEYWORDS};
+use crate::models::{Entry, MAX_SHOWN_KEYWORDS};
 use std::collections::BTreeSet;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
@@ -20,7 +20,8 @@ pub const PARTNER_MANUAL: &str = "PARTNER_MANUAL";
 
 pub const QUALITY_PREFIX: &str = "QUALITY_";
 
-/// Followed by the keyword's index in `Config::keywords` (never the keyword text).
+/// Followed by the keyword's index in the shown keyword options (default
+/// keywords, then the user's custom keywords), never the keyword text.
 pub const KEYWORD_TOGGLE_PREFIX: &str = "KW_TOGGLE_";
 pub const KEYWORDS_DONE: &str = "KW_DONE";
 
@@ -154,8 +155,9 @@ pub fn get_quality_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![row1, row2, row3])
 }
 
-/// Build the multi-select keyword keyboard: up to `MAX_KEYWORDS` toggle buttons
-/// (☑️/⬜) in config order, a "Weiter" button and the finish/cancel row.
+/// Build the multi-select keyword keyboard: up to `MAX_SHOWN_KEYWORDS` toggle
+/// buttons (☑️/⬜) for `keywords` in the given order (the default keywords,
+/// then the user's custom keywords), a "Weiter" button and the finish/cancel row.
 ///
 /// Layout: a keyword longer than `KEYWORD_SHORT_LABEL_LENGTH` characters gets
 /// its own full-width row, two consecutive short keywords share a row, and a
@@ -164,7 +166,7 @@ pub fn get_keywords_keyboard(
     keywords: &[String],
     selected: &BTreeSet<usize>,
 ) -> InlineKeyboardMarkup {
-    let capped = &keywords[..keywords.len().min(MAX_KEYWORDS)];
+    let capped = &keywords[..keywords.len().min(MAX_SHOWN_KEYWORDS)];
 
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     // A short keyword waiting for a second short keyword to share its row

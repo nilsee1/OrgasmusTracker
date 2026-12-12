@@ -4,8 +4,8 @@ use orgasmus_tracker::config::{
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
-    Entry, MAX_DESCRIPTION_LENGTH, MAX_KEYWORDS, MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH,
-    MAX_PARTNER_NAME_LENGTH,
+    Entry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH, MAX_KEYWORD_LENGTH,
+    MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -426,7 +426,10 @@ fn restore_env(key: &str, previous: Option<String>) {
 
 #[test]
 fn test_keyword_limit_constants() {
-    assert_eq!(MAX_KEYWORDS, 10);
+    // 5 default keywords from KEYWORDS plus up to 10 custom keywords: 15 shown
+    assert_eq!(MAX_DEFAULT_KEYWORDS, 5);
+    assert_eq!(MAX_CUSTOM_KEYWORDS, 10);
+    assert_eq!(MAX_SHOWN_KEYWORDS, 15);
     assert_eq!(MAX_KEYWORD_LENGTH, 20);
     assert_eq!(KEYWORD_SHORT_LABEL_LENGTH, 12);
 }
@@ -465,15 +468,15 @@ fn test_parse_keywords_case_insensitive_dedup_keeps_first_and_order() {
 }
 
 #[test]
-fn test_parse_keywords_caps_at_max_keywords() {
+fn test_parse_keywords_caps_at_max_default_keywords() {
     let raw = (1..=12)
         .map(|i| format!("KW{}", i))
         .collect::<Vec<_>>()
         .join(",");
-    let expected: Vec<String> = (1..=10).map(|i| format!("KW{}", i)).collect();
+    let expected: Vec<String> = (1..=5).map(|i| format!("KW{}", i)).collect();
 
     let parsed = parse_keywords(&raw);
-    assert_eq!(parsed.len(), MAX_KEYWORDS);
+    assert_eq!(parsed.len(), MAX_DEFAULT_KEYWORDS);
     assert_eq!(parsed, expected);
 }
 
@@ -507,8 +510,8 @@ fn test_parse_keywords_skipped_items_do_not_count_towards_cap() {
         "kw1".to_string(),
         "X".repeat(MAX_KEYWORD_LENGTH + 1),
     ];
-    items.extend((2..=11).map(|i| format!("KW{}", i)));
-    let expected: Vec<String> = (1..=10).map(|i| format!("KW{}", i)).collect();
+    items.extend((2..=6).map(|i| format!("KW{}", i)));
+    let expected: Vec<String> = (1..=5).map(|i| format!("KW{}", i)).collect();
 
     assert_eq!(parse_keywords(&items.join(",")), expected);
 }
@@ -540,7 +543,7 @@ fn test_config_from_lookup_keywords() {
         Config::from_lookup(lookup_from(&base)).expect("Config should load without KEYWORDS");
     assert!(cfg_missing.keywords.is_empty());
 
-    // Too long keywords are skipped, at most MAX_KEYWORDS are kept
+    // Too long keywords are skipped, at most MAX_DEFAULT_KEYWORDS are kept
     let too_long = "X".repeat(MAX_KEYWORD_LENGTH + 1);
     let many = (1..=12)
         .map(|i| format!("KW{}", i))
@@ -549,7 +552,7 @@ fn test_config_from_lookup_keywords() {
         .join(",");
     let many_keywords = [base[0], base[1], ("KEYWORDS", many.as_str())];
     let cfg_many = Config::from_lookup(lookup_from(&many_keywords)).unwrap();
-    assert_eq!(cfg_many.keywords.len(), MAX_KEYWORDS);
+    assert_eq!(cfg_many.keywords.len(), MAX_DEFAULT_KEYWORDS);
     assert_eq!(cfg_many.keywords[0], "KW1");
 }
 
@@ -559,9 +562,9 @@ fn numbered_keywords(count: usize) -> Vec<String> {
 
 #[test]
 fn test_keywords_keyboard_button_counts_and_layout() {
-    for (count, expected_buttons) in [(0usize, 0usize), (3, 3), (10, 10), (12, 10)] {
+    for (count, expected_buttons) in [(0usize, 0usize), (3, 3), (15, 15), (17, 15)] {
         let keywords = numbered_keywords(count);
-        // "Stichwort 1" .. "Stichwort 12" are all short labels
+        // "Stichwort 1" .. "Stichwort 17" are all short labels
         assert!(keywords
             .iter()
             .all(|k| k.chars().count() <= KEYWORD_SHORT_LABEL_LENGTH));
@@ -649,7 +652,7 @@ fn test_keywords_keyboard_selection_labels_and_weiter_count() {
 #[test]
 fn test_keywords_keyboard_callback_data_within_telegram_limit() {
     // Max-length multi-byte keywords: callback data only carries the index
-    let keywords: Vec<String> = (0..MAX_KEYWORDS + 2)
+    let keywords: Vec<String> = (0..MAX_SHOWN_KEYWORDS + 2)
         .map(|i| format!("{:02}{}", i, "😀".repeat(MAX_KEYWORD_LENGTH - 2)))
         .collect();
     let all_selected: BTreeSet<usize> = (0..keywords.len()).collect();
@@ -665,12 +668,14 @@ fn test_keywords_keyboard_callback_data_within_telegram_limit() {
         }
     }
 
-    // Max-length keywords are long labels: 10 full-width rows, all selected
+    // Max-length keywords are long labels: 15 full-width rows, all selected
     assert_eq!(
         keyword_row_layout(&kb),
-        (0..MAX_KEYWORDS).map(|idx| vec![idx]).collect::<Vec<_>>()
+        (0..MAX_SHOWN_KEYWORDS)
+            .map(|idx| vec![idx])
+            .collect::<Vec<_>>()
     );
-    assert_eq!(kb.inline_keyboard[10][0].text, "➡️ Weiter (10)");
+    assert_eq!(kb.inline_keyboard[15][0].text, "➡️ Weiter (15)");
 }
 
 /// Keyword indices per keyword row, read from the `KW_TOGGLE_<idx>` callback data.
@@ -770,13 +775,18 @@ fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
         "Leise",
         "Zärtlich",
         "Draußen im Garten",
+        "Dusche",
+        "Abends",
+        "Im Urlaub",
+        "Nach dem Sport",
+        "Kuschelig",
         "Überzählig 1",
         "Überzählig 2",
     ]);
-    let selected: BTreeSet<usize> = [1, 4, 9, 11].into_iter().collect();
+    let selected: BTreeSet<usize> = [1, 4, 9, 14, 16].into_iter().collect();
     let kb = get_keywords_keyboard(&keywords, &selected);
 
-    // Only the first MAX_KEYWORDS keywords are shown
+    // Only the first MAX_SHOWN_KEYWORDS keywords are shown
     assert_eq!(
         keyword_row_layout(&kb),
         vec![
@@ -788,12 +798,16 @@ fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
             vec![6, 7],
             vec![8],
             vec![9],
+            vec![10, 11],
+            vec![12],
+            vec![13],
+            vec![14],
         ]
     );
 
-    // Labels and callback data still follow the config index
-    let buttons: Vec<_> = kb.inline_keyboard[..8].iter().flatten().collect();
-    assert_eq!(buttons.len(), MAX_KEYWORDS);
+    // Labels and callback data still follow the option index
+    let buttons: Vec<_> = kb.inline_keyboard[..12].iter().flatten().collect();
+    assert_eq!(buttons.len(), MAX_SHOWN_KEYWORDS);
     for (idx, btn) in buttons.iter().enumerate() {
         let icon = if selected.contains(&idx) {
             "☑️"
@@ -807,6 +821,6 @@ fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
         );
     }
 
-    // Index 11 is not shown, so only 3 selections are counted
-    assert_eq!(kb.inline_keyboard[8][0].text, "➡️ Weiter (3)");
+    // Index 16 is not shown, so only 4 selections are counted
+    assert_eq!(kb.inline_keyboard[12][0].text, "➡️ Weiter (4)");
 }
