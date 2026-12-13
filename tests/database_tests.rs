@@ -1,5 +1,5 @@
 use orgasmus_tracker::database::{Database, DbError};
-use orgasmus_tracker::models::{KeywordStatItem, NewEntry};
+use orgasmus_tracker::models::{KeywordStatItem, NewEntry, RankedStatItem};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use tempfile::NamedTempFile;
@@ -64,7 +64,7 @@ async fn test_add_detailed_entry() {
             entry_type: "detailed",
             timestamp: "2026-10-19 20:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("Julia"),
+            partners: &kws(&["Julia"]),
             location: Some("Nils"),
             quality: Some(9),
             description: Some("Traumhaft schön!"),
@@ -385,7 +385,7 @@ async fn test_get_statistics_aggregation() {
         entry_type: "detailed",
         timestamp: "2026-10-15 14:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Alex"),
+        partners: &kws(&["Alex"]),
         location: Some("Mika"),
         quality: Some(9),
         ..Default::default()
@@ -409,7 +409,7 @@ async fn test_get_statistics_aggregation() {
         entry_type: "detailed",
         timestamp: "2026-08-20 22:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sam"),
+        partners: &kws(&["Sam"]),
         location: Some("Hotel"),
         quality: Some(7),
         ..Default::default()
@@ -445,7 +445,7 @@ async fn test_get_statistics_aggregation() {
         entry_type: "detailed",
         timestamp: "2024-06-01 12:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sam"),
+        partners: &kws(&["Sam"]),
         quality: Some(6),
         ..Default::default()
     })
@@ -911,7 +911,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-01 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Julia"),
+        partners: &kws(&["Julia"]),
         quality: Some(9),
         ..Default::default()
     })
@@ -922,7 +922,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-02 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some(" Julia "),
+        partners: &kws(&[" Julia "]),
         quality: Some(9),
         ..Default::default()
     })
@@ -933,7 +933,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-03 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Julia"),
+        partners: &kws(&["Julia"]),
         ..Default::default()
     })
     .await
@@ -944,7 +944,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-04 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sarah"),
+        partners: &kws(&["Sarah"]),
         quality: Some(10),
         ..Default::default()
     })
@@ -955,7 +955,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-05 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sarah"),
+        partners: &kws(&["Sarah"]),
         quality: Some(10),
         ..Default::default()
     })
@@ -967,7 +967,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-06 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Alex"),
+        partners: &kws(&["Alex"]),
         quality: Some(8),
         ..Default::default()
     })
@@ -978,7 +978,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-07 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Alex"),
+        partners: &kws(&["Alex"]),
         quality: Some(8),
         ..Default::default()
     })
@@ -990,7 +990,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-08 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Mika"),
+        partners: &kws(&["Mika"]),
         quality: Some(10),
         ..Default::default()
     })
@@ -1003,7 +1003,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-09 10:00",
         company: Some("Alleine"),
-        partner_name: Some("Emma"),
+        partners: &kws(&["Emma"]),
         quality: Some(10),
         ..Default::default()
     })
@@ -1024,7 +1024,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-11 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some(""),
+        partners: &kws(&[""]),
         quality: Some(10),
         ..Default::default()
     })
@@ -1035,7 +1035,7 @@ async fn test_statistics_top_locations_and_partners() {
         entry_type: "detailed",
         timestamp: "2026-10-12 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("   "),
+        partners: &kws(&["   "]),
         quality: Some(10),
         ..Default::default()
     })
@@ -1349,7 +1349,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-01 11:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some(""),
+        partners: &kws(&[""]),
         ..Default::default()
     })
     .await
@@ -1359,7 +1359,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-01 12:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("   "),
+        partners: &kws(&["   "]),
         ..Default::default()
     })
     .await
@@ -1369,7 +1369,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-01 13:00",
         company: Some("Alleine"),
-        partner_name: Some("Ignoriert"),
+        partners: &kws(&["Ignoriert"]),
         ..Default::default()
     })
     .await
@@ -1381,7 +1381,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-02 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Julia"),
+        partners: &kws(&["Julia"]),
         ..Default::default()
     })
     .await
@@ -1391,7 +1391,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-03 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some(" Julia "),
+        partners: &kws(&[" Julia "]),
         ..Default::default()
     })
     .await
@@ -1401,7 +1401,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-04 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Julia"),
+        partners: &kws(&["Julia"]),
         ..Default::default()
     })
     .await
@@ -1413,7 +1413,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-05 09:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Alex"),
+        partners: &kws(&["Alex"]),
         ..Default::default()
     })
     .await
@@ -1423,7 +1423,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-05 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Alex"),
+        partners: &kws(&["Alex"]),
         ..Default::default()
     })
     .await
@@ -1435,7 +1435,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-06 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sam"),
+        partners: &kws(&["Sam"]),
         ..Default::default()
     })
     .await
@@ -1445,7 +1445,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-07 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Sam"),
+        partners: &kws(&["Sam"]),
         ..Default::default()
     })
     .await
@@ -1457,7 +1457,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-08 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Mika"),
+        partners: &kws(&["Mika"]),
         ..Default::default()
     })
     .await
@@ -1469,7 +1469,7 @@ async fn test_get_top_partners_aggregation_tiebreaker_and_limit() {
         entry_type: "detailed",
         timestamp: "2026-10-09 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Lukas"),
+        partners: &kws(&["Lukas"]),
         ..Default::default()
     })
     .await
@@ -1498,7 +1498,7 @@ async fn test_top_suggestions_strict_multi_user_isolation() {
             entry_type: "detailed",
             timestamp: "2026-10-10 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("PartnerA1"),
+            partners: &kws(&["PartnerA1"]),
             location: Some("OrtA1"),
             ..Default::default()
         })
@@ -1510,7 +1510,7 @@ async fn test_top_suggestions_strict_multi_user_isolation() {
         entry_type: "detailed",
         timestamp: "2026-10-11 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("PartnerA2"),
+        partners: &kws(&["PartnerA2"]),
         location: Some("OrtA2"),
         ..Default::default()
     })
@@ -1524,7 +1524,7 @@ async fn test_top_suggestions_strict_multi_user_isolation() {
             entry_type: "detailed",
             timestamp: "2026-10-12 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("PartnerB1"),
+            partners: &kws(&["PartnerB1"]),
             location: Some("OrtB1"),
             ..Default::default()
         })
@@ -1537,7 +1537,7 @@ async fn test_top_suggestions_strict_multi_user_isolation() {
             entry_type: "detailed",
             timestamp: "2026-10-13 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("PartnerB2"),
+            partners: &kws(&["PartnerB2"]),
             location: Some("OrtB2"),
             ..Default::default()
         })
@@ -2973,4 +2973,434 @@ async fn test_custom_keywords_from_backfilled_legacy_entries_stay_per_user() {
         db.get_custom_keywords(user_b, &defaults, 10).await.unwrap(),
         kws(&["Alt B"])
     );
+}
+
+// =============================================================================
+// Several partners per entry (entry_partners)
+// =============================================================================
+
+/// `(name, position)` partner rows of one entry, ordered by position.
+async fn partner_rows(pool: &SqlitePool, entry_id: i64) -> Vec<(String, i64)> {
+    sqlx::query_as::<_, (String, i64)>(
+        "SELECT name, position FROM entry_partners WHERE entry_id = ? ORDER BY position;",
+    )
+    .bind(entry_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Insert a detailed entry "Mit anderer Person" with `partners` and return its ID.
+async fn add_partner_entry(
+    db: &Database,
+    user_id: i64,
+    timestamp: &str,
+    partners: &[&str],
+    quality: Option<i64>,
+) -> i64 {
+    let partners = kws(partners);
+    db.add_entry(NewEntry {
+        user_id,
+        entry_type: "detailed",
+        timestamp,
+        company: Some("Mit anderer Person"),
+        partners: &partners,
+        quality,
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn test_add_entry_with_several_partners_writes_joined_column_and_rows() {
+    let db = create_memory_db().await;
+
+    // Selection order is kept; rows are trimmed, blanks dropped, duplicates stored once
+    let id = add_partner_entry(
+        &db,
+        960,
+        "2026-10-19 20:00",
+        &["Julia", " Alex ", "", "   ", "Julia", "Sam"],
+        Some(9),
+    )
+    .await;
+
+    assert_eq!(
+        partner_rows(db.pool(), id).await,
+        rows(&[("Julia", 0), ("Alex", 1), ("Sam", 2)])
+    );
+    let entry = db.get_entry_by_id(id, 960).await.unwrap().unwrap();
+    assert_eq!(entry.partner_name.as_deref(), Some("Julia, Alex, Sam"));
+
+    // One person: the column holds just the name, as before
+    let single = add_partner_entry(&db, 960, "2026-10-19 21:00", &["Julia"], None).await;
+    let entry = db.get_entry_by_id(single, 960).await.unwrap().unwrap();
+    assert_eq!(entry.partner_name.as_deref(), Some("Julia"));
+    assert_eq!(partner_rows(db.pool(), single).await, rows(&[("Julia", 0)]));
+
+    // /liste and the CSV export show all persons
+    let all = db.get_all_entries(960).await.unwrap();
+    let list = orgasmus_tracker::utils::format_entries_list_text(&all);
+    assert!(list.contains("👥 Begleitung: Mit Julia, Alex, Sam"));
+    let csv = String::from_utf8(orgasmus_tracker::utils::generate_csv_export(&all)).unwrap();
+    assert!(csv.contains(";Mit anderer Person;Julia, Alex, Sam;"));
+}
+
+#[tokio::test]
+async fn test_add_entry_without_partners_writes_null_and_no_rows() {
+    let db = create_memory_db().await;
+
+    let simple_id = db
+        .add_entry(NewEntry {
+            user_id: 961,
+            entry_type: "simple",
+            timestamp: "2026-10-19 20:00",
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let empty_id = add_partner_entry(&db, 961, "2026-10-19 21:00", &[], None).await;
+    let blank_id = add_partner_entry(&db, 961, "2026-10-19 22:00", &["  ", ""], None).await;
+
+    for id in [simple_id, empty_id, blank_id] {
+        assert!(partner_rows(db.pool(), id).await.is_empty());
+        let entry = db.get_entry_by_id(id, 961).await.unwrap().unwrap();
+        assert_eq!(entry.partner_name, None);
+    }
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 0);
+}
+
+#[tokio::test]
+async fn test_top_partners_count_every_person_of_an_entry() {
+    let db = create_memory_db().await;
+    let user = 962;
+
+    // A threesome counts for both persons
+    add_partner_entry(&db, user, "2026-10-01 10:00", &["Julia", "Alex"], None).await;
+    add_partner_entry(&db, user, "2026-10-02 10:00", &["Alex"], None).await;
+    add_partner_entry(
+        &db,
+        user,
+        "2026-10-03 10:00",
+        &["Sam", "Alex", "Julia"],
+        None,
+    )
+    .await;
+    add_partner_entry(&db, user, "2026-10-04 10:00", &["Mika"], None).await;
+    // A case variant is not offered as a second person
+    add_partner_entry(&db, user, "2026-10-05 10:00", &["julia"], None).await;
+
+    // Alex 3, Julia 2, then by recency: julia (dropped), Mika, Sam
+    assert_eq!(
+        db.get_top_partners(user, 10).await.unwrap(),
+        kws(&["Alex", "Julia", "Mika", "Sam"])
+    );
+    assert_eq!(
+        db.get_top_partners(user, 2).await.unwrap(),
+        kws(&["Alex", "Julia"])
+    );
+    assert!(db.get_top_partners(user, 0).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_top_partners_never_include_or_rank_by_other_users() {
+    let db = create_memory_db().await;
+    let user_a = 963;
+    let user_b = 964;
+
+    // User A: Julia (older), Alex (newer), once each
+    add_partner_entry(&db, user_a, "2026-10-01 10:00", &["Julia"], None).await;
+    add_partner_entry(&db, user_a, "2026-10-02 10:00", &["Alex"], None).await;
+
+    // User B uses Julia much more often, together with a person A never had
+    for day in 3..8 {
+        let ts = format!("2026-10-0{} 10:00", day);
+        add_partner_entry(&db, user_b, &ts, &["Julia", "NurB"], None).await;
+    }
+
+    // Without the user filter, Julia would rank first and NurB would show up
+    assert_eq!(
+        db.get_top_partners(user_a, 10).await.unwrap(),
+        kws(&["Alex", "Julia"])
+    );
+    assert_eq!(
+        db.get_top_partners(user_b, 10).await.unwrap(),
+        kws(&["Julia", "NurB"])
+    );
+    assert!(db.get_top_partners(965, 10).await.unwrap().is_empty());
+
+    // Statistics are per user as well
+    let stats_a = db
+        .get_statistics_at(user_a, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(
+        stats_a
+            .top_partners
+            .iter()
+            .map(|p| (p.name.as_str(), p.count))
+            .collect::<Vec<_>>(),
+        vec![("Alex", 1), ("Julia", 1)]
+    );
+}
+
+#[tokio::test]
+async fn test_top_partners_ignore_alone_entries_deleted_entries_and_orphan_rows() {
+    let db = create_memory_db_without_foreign_keys().await;
+    let user = 966;
+
+    add_partner_entry(&db, user, "2026-10-01 10:00", &["Julia"], None).await;
+    let deleted = add_partner_entry(&db, user, "2026-10-02 10:00", &["Gelöscht"], None).await;
+    assert!(db.delete_entry(deleted, user).await.unwrap());
+
+    // Entries marked "Alleine" never offer a person
+    let alone = kws(&["Emma"]);
+    db.add_entry(NewEntry {
+        user_id: user,
+        entry_type: "detailed",
+        timestamp: "2026-10-03 10:00",
+        company: Some("Alleine"),
+        partners: &alone,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    // A leftover row without an entry is never read
+    sqlx::query(
+        "INSERT INTO entry_partners (entry_id, name, position) VALUES (9999, 'Verwaist', 0);",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(
+        db.get_top_partners(user, 10).await.unwrap(),
+        kws(&["Julia"])
+    );
+}
+
+#[tokio::test]
+async fn test_statistics_top_partners_count_every_person_with_quality() {
+    let db = create_memory_db().await;
+    let user = 967;
+
+    add_partner_entry(&db, user, "2026-10-01 10:00", &["Julia", "Alex"], Some(10)).await;
+    add_partner_entry(&db, user, "2026-10-02 10:00", &["Julia"], Some(6)).await;
+    add_partner_entry(
+        &db,
+        user,
+        "2026-10-03 10:00",
+        &["Sam", "Alex", "Julia"],
+        Some(8),
+    )
+    .await;
+    add_partner_entry(&db, user, "2026-10-04 10:00", &["Mika"], Some(9)).await;
+
+    let stats = db
+        .get_statistics_at(user, stats_reference_time())
+        .await
+        .unwrap();
+
+    // Each entry still counts once as "Mit anderer Person"
+    assert_eq!(stats.count_partner, 4);
+    // Julia: 10, 6, 8 -> 8.0; Alex: 10, 8 -> 9.0; then Mika (9.0) before Sam (8.0)
+    assert_eq!(
+        stats.top_partners,
+        vec![
+            RankedStatItem {
+                name: "Julia".to_string(),
+                count: 3,
+                avg_quality: Some(8.0),
+            },
+            RankedStatItem {
+                name: "Alex".to_string(),
+                count: 2,
+                avg_quality: Some(9.0),
+            },
+            RankedStatItem {
+                name: "Mika".to_string(),
+                count: 1,
+                avg_quality: Some(9.0),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_delete_entries_removes_their_partner_rows() {
+    let db = create_memory_db_without_foreign_keys().await;
+    let a1 = add_partner_entry(&db, 968, "2026-10-01 10:00", &["Julia", "Alex"], None).await;
+    let a2 = add_partner_entry(&db, 968, "2026-10-02 10:00", &["Sam"], None).await;
+    let a3 = add_partner_entry(&db, 968, "2026-10-03 10:00", &["Julia"], None).await;
+    let b1 = add_partner_entry(&db, 969, "2026-10-04 10:00", &["Julia", "Mika"], None).await;
+
+    // Wrong user: nothing is deleted, partner rows stay
+    assert!(!db.delete_entry(a1, 999).await.unwrap());
+    assert_eq!(partner_rows(db.pool(), a1).await.len(), 2);
+
+    assert!(db.delete_entry(a1, 968).await.unwrap());
+    assert!(partner_rows(db.pool(), a1).await.is_empty());
+
+    // User 968 tries to delete b1 as well: only its own entries are affected
+    assert_eq!(db.delete_entries(&[a2, b1], 968).await.unwrap(), 1);
+    assert!(partner_rows(db.pool(), a2).await.is_empty());
+    assert_eq!(partner_rows(db.pool(), a3).await, rows(&[("Julia", 0)]));
+    assert_eq!(
+        partner_rows(db.pool(), b1).await,
+        rows(&[("Julia", 0), ("Mika", 1)])
+    );
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 3);
+}
+
+#[tokio::test]
+async fn test_failed_partner_insert_rolls_back_the_entry() {
+    let db = create_memory_db().await;
+    sqlx::query(
+        r#"
+        CREATE TRIGGER fail_on_partner BEFORE INSERT ON entry_partners
+        WHEN NEW.name = 'Kaputt'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated failure');
+        END;
+        "#,
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let failing = kws(&["Julia", "Kaputt"]);
+    let res = db
+        .add_entry(NewEntry {
+            user_id: 970,
+            entry_type: "detailed",
+            timestamp: "2026-10-19 21:00",
+            company: Some("Mit anderer Person"),
+            partners: &failing,
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(res, Err(DbError::Sqlx(_))));
+    assert_eq!(count_rows(db.pool(), "entries").await, 0);
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 0);
+}
+
+/// Create a database file with the v1.3.0 schema (no `entry_partners` table)
+/// and entries saved by that version: one free-text partner name each.
+async fn create_v1_3_0_database(db_path: &str) {
+    let pool = SqlitePoolOptions::new()
+        .connect(&format!("sqlite://{}", db_path))
+        .await
+        .unwrap();
+
+    for statement in [
+        r#"
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            company TEXT NULL,
+            partner_name TEXT NULL,
+            location TEXT NULL,
+            quality INTEGER NULL,
+            keywords TEXT NULL,
+            description TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        "#,
+        r#"
+        CREATE TABLE entry_keywords (
+            entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+            keyword  TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (entry_id, keyword)
+        );
+        "#,
+        r#"
+        INSERT INTO entries (id, user_id, type, timestamp, company, partner_name, quality, created_at)
+        VALUES
+            (1, 1, 'detailed', '2026-10-01 10:00', 'Mit anderer Person', 'Julia', 9, 'x'),
+            (2, 1, 'detailed', '2026-10-02 10:00', 'Mit anderer Person', ' Julia ', 7, 'x'),
+            (3, 1, 'detailed', '2026-10-03 10:00', 'Mit anderer Person', 'Julia, Alex', 8, 'x'),
+            (4, 1, 'detailed', '2026-10-04 10:00', 'Mit anderer Person', '', NULL, 'x'),
+            (5, 1, 'detailed', '2026-10-05 10:00', 'Mit anderer Person', '   ', NULL, 'x'),
+            (6, 1, 'detailed', '2026-10-06 10:00', 'Mit anderer Person', NULL, NULL, 'x'),
+            (7, 1, 'detailed', '2026-10-07 10:00', 'Alleine', 'Emma', NULL, 'x'),
+            (8, 2, 'detailed', '2026-10-08 10:00', 'Mit anderer Person', 'Sam', 10, 'x'),
+            (9, 1, 'simple', '2026-10-09 10:00', NULL, NULL, NULL, 'x');
+        "#,
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn test_v1_3_0_database_migration_backfills_partner_rows_idempotently() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let db_path = temp_file.path().to_str().unwrap().to_string();
+    create_v1_3_0_database(&db_path).await;
+
+    let db = Database::connect(&db_path).await.unwrap();
+
+    // One row per entry with a name, trimmed. A legacy name with a comma was
+    // typed as one person and stays one person.
+    assert_eq!(partner_rows(db.pool(), 1).await, rows(&[("Julia", 0)]));
+    assert_eq!(partner_rows(db.pool(), 2).await, rows(&[("Julia", 0)]));
+    assert_eq!(
+        partner_rows(db.pool(), 3).await,
+        rows(&[("Julia, Alex", 0)])
+    );
+    for id in [4, 5, 6, 9] {
+        assert!(partner_rows(db.pool(), id).await.is_empty(), "entry {}", id);
+    }
+    assert_eq!(partner_rows(db.pool(), 7).await, rows(&[("Emma", 0)]));
+    assert_eq!(partner_rows(db.pool(), 8).await, rows(&[("Sam", 0)]));
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 5);
+
+    // The stored entries are unchanged
+    let entry = db.get_entry_by_id(2, 1).await.unwrap().unwrap();
+    assert_eq!(entry.partner_name.as_deref(), Some(" Julia "));
+
+    // Suggestions and statistics work right away, per user, without "Alleine"
+    assert_eq!(
+        db.get_top_partners(1, 10).await.unwrap(),
+        kws(&["Julia", "Julia, Alex"])
+    );
+    assert_eq!(db.get_top_partners(2, 10).await.unwrap(), kws(&["Sam"]));
+    let stats = db
+        .get_statistics_at(1, stats_reference_time())
+        .await
+        .unwrap();
+    assert_eq!(stats.top_partners[0].name, "Julia");
+    assert_eq!(stats.top_partners[0].count, 2);
+    assert_eq!(stats.top_partners[0].avg_quality, Some(8.0));
+
+    // Running the migration again adds nothing
+    db.pool().close().await;
+    let db = Database::connect(&db_path).await.unwrap();
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 5);
+
+    // A new entry with several persons, and an entry written by an older
+    // version after a rollback (only the column): only the latter is backfilled
+    let new_id = add_partner_entry(&db, 1, "2026-10-10 10:00", &["Alex", "Mika"], None).await;
+    sqlx::query(
+        "INSERT INTO entries (id, user_id, type, timestamp, company, partner_name, created_at) \
+         VALUES (20, 1, 'detailed', '2026-10-11 10:00', 'Mit anderer Person', 'Lena', 'x');",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    db.pool().close().await;
+
+    let db = Database::connect(&db_path).await.unwrap();
+    assert_eq!(
+        partner_rows(db.pool(), new_id).await,
+        rows(&[("Alex", 0), ("Mika", 1)])
+    );
+    assert_eq!(partner_rows(db.pool(), 20).await, rows(&[("Lena", 0)]));
+    assert_eq!(count_rows(db.pool(), "entry_partners").await, 8);
 }

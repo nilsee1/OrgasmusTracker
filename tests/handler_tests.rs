@@ -3,23 +3,26 @@ use std::collections::BTreeSet;
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    add_typed_keywords, confirmed_delete_ids, draft_for_finish, format_typed_keywords_reply,
-    format_user_log_fields, format_user_log_identifier, get_location_prompt_text,
-    get_partner_name_prompt_text, is_allowed_chat_type, is_bot_added_to_group,
-    is_callback_from_allowed_chat, is_command_for_this_bot, is_current_keyboard, keyword_options,
-    parse_keyword_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
-    resolve_suggestion_index, restored_delete_selection, selected_keywords, state_after_quality,
-    Command, State, TypedKeywords, DELETE_CONFIRM_INACTIVE_ALERT, GROUP_CHAT_NOTICE,
-    KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_INACTIVE_ALERT, KEYWORDS_PROMPT_TEXT,
-    KEYWORDS_STALE_MESSAGE_ALERT, KEYWORDS_TEXT_HINT, TOP_SUGGESTIONS_LIMIT,
+    add_typed_keywords, add_typed_partners, confirmed_delete_ids, draft_for_finish,
+    format_typed_keywords_reply, format_typed_partners_reply, format_user_log_fields,
+    format_user_log_identifier, get_location_prompt_text, get_partners_prompt_text,
+    is_allowed_chat_type, is_bot_added_to_group, is_callback_from_allowed_chat,
+    is_command_for_this_bot, is_current_keyboard, keyword_options, parse_keyword_toggle_index,
+    parse_partner_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
+    resolve_suggestion_index, restored_delete_selection, selected_keywords, selected_partners,
+    state_after_quality, Command, State, TypedSelection, DELETE_CONFIRM_INACTIVE_ALERT,
+    GROUP_CHAT_NOTICE, KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_PROMPT_TEXT, KEYWORDS_TEXT_HINT,
+    PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, SELECTION_INACTIVE_ALERT,
+    SELECTION_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
-    get_keywords_keyboard, ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE, KEYWORD_TOGGLE_PREFIX,
-    LOCATION_MANUAL, LOCATION_PREFIX, PARTNER_MANUAL, PARTNER_PREFIX,
+    get_keywords_keyboard, get_partners_keyboard, ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE,
+    KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL, LOCATION_PREFIX, PARTNERS_DONE, PARTNER_TOGGLE_PREFIX,
 };
 use orgasmus_tracker::models::{
     DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
     MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
+    MAX_SHOWN_PARTNERS,
 };
 use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
 use serde_json::{json, Value};
@@ -76,9 +79,10 @@ fn test_state_last_keyboard_msg_id() {
     };
     assert_eq!(state_company.last_keyboard_msg_id(), Some(789));
 
-    let state_partner = State::PartnerName {
+    let state_partner = State::Partners {
         draft: DraftEntry::default(),
-        suggestions: vec!["Julia".to_string()],
+        partners: vec!["Julia".to_string()],
+        selected: BTreeSet::from([0]),
         last_keyboard_msg_id: Some(101),
     };
     assert_eq!(state_partner.last_keyboard_msg_id(), Some(101));
@@ -189,12 +193,8 @@ fn test_resolve_suggestion_index() {
         None
     );
     assert_eq!(
-        resolve_suggestion_index("PARTNER_IDX_0", LOCATION_PREFIX, &suggestions),
+        resolve_suggestion_index("PARTNER_TOGGLE_0", LOCATION_PREFIX, &suggestions),
         None
-    );
-    assert_eq!(
-        resolve_suggestion_index("PARTNER_IDX_1", PARTNER_PREFIX, &suggestions),
-        Some("Hotel".to_string())
     );
 }
 
@@ -213,18 +213,23 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
 
     assert_eq!(TOP_SUGGESTIONS_LIMIT, 4);
 
-    // 0 entries -> direct text prompt, finish/cancel only
+    // 0 entries -> text prompt, only "Weiter" and finish/cancel
     let (suggestions_empty, prompt_empty, kb_empty) =
         prepare_partner_step(&db, user_a).await.unwrap();
     assert!(suggestions_empty.is_empty());
-    assert_eq!(prompt_empty, get_partner_name_prompt_text(&[]));
-    assert_eq!(kb_empty.inline_keyboard.len(), 1);
+    assert_eq!(prompt_empty, get_partners_prompt_text(&[]));
+    assert_eq!(kb_empty.inline_keyboard.len(), 2);
+    assert_eq!(kb_empty.inline_keyboard[0][0].text, "➡️ Weiter");
     assert_eq!(
         kb_empty.inline_keyboard[0][0].kind,
+        InlineKeyboardButtonKind::CallbackData(PARTNERS_DONE.to_string())
+    );
+    assert_eq!(
+        kb_empty.inline_keyboard[1][0].kind,
         InlineKeyboardButtonKind::CallbackData(ACTION_FINISH.to_string())
     );
     assert_eq!(
-        kb_empty.inline_keyboard[0][1].kind,
+        kb_empty.inline_keyboard[1][1].kind,
         InlineKeyboardButtonKind::CallbackData(ACTION_CANCEL.to_string())
     );
 
@@ -235,7 +240,7 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
             entry_type: "detailed",
             timestamp: "2026-10-01 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("Julia"),
+            partners: &strings(&["Julia"]),
             ..Default::default()
         })
         .await
@@ -247,7 +252,7 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
             entry_type: "detailed",
             timestamp: "2026-10-02 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("Alex"),
+            partners: &strings(&["Alex"]),
             ..Default::default()
         })
         .await
@@ -259,7 +264,7 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
             entry_type: "detailed",
             timestamp: "2026-10-03 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("Sam"),
+            partners: &strings(&["Sam"]),
             ..Default::default()
         })
         .await
@@ -270,7 +275,7 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
         entry_type: "detailed",
         timestamp: "2026-10-04 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Mika"),
+        partners: &strings(&["Mika"]),
         ..Default::default()
     })
     .await
@@ -280,7 +285,7 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
         entry_type: "detailed",
         timestamp: "2026-10-05 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Lukas"),
+        partners: &strings(&["Lukas"]),
         ..Default::default()
     })
     .await
@@ -292,26 +297,29 @@ async fn test_prepare_partner_step_dynamic_and_isolated() {
             entry_type: "detailed",
             timestamp: "2026-10-06 10:00",
             company: Some("Mit anderer Person"),
-            partner_name: Some("SecretUserB"),
+            partners: &strings(&["SecretUserB"]),
             ..Default::default()
         })
         .await
         .unwrap();
     }
 
+    // All 5 partners are offered (up to MAX_SHOWN_PARTNERS), none selected:
+    // most used first, ties by most recent ("Lukas" is newer than "Mika")
     let (suggestions_a, prompt_a, kb_a) = prepare_partner_step(&db, user_a).await.unwrap();
-    assert_eq!(suggestions_a, vec!["Julia", "Alex", "Sam", "Lukas"]);
-    assert_eq!(prompt_a, get_partner_name_prompt_text(&suggestions_a));
-    // 2 rows of 2 partner buttons + 1 manual row + 1 finish/cancel row
-    assert_eq!(kb_a.inline_keyboard.len(), 4);
-    assert_eq!(kb_a.inline_keyboard[0][0].text, "Julia");
-    assert_eq!(kb_a.inline_keyboard[0][1].text, "Alex");
-    assert_eq!(kb_a.inline_keyboard[1][0].text, "Sam");
-    assert_eq!(kb_a.inline_keyboard[1][1].text, "Lukas");
+    assert_eq!(suggestions_a, vec!["Julia", "Alex", "Sam", "Lukas", "Mika"]);
+    assert_eq!(prompt_a, get_partners_prompt_text(&suggestions_a));
     assert_eq!(
-        kb_a.inline_keyboard[2][0].kind,
-        InlineKeyboardButtonKind::CallbackData(PARTNER_MANUAL.to_string())
+        partner_button_labels(&kb_a),
+        strings(&["⬜ Julia", "⬜ Alex", "⬜ Sam", "⬜ Lukas", "⬜ Mika"])
     );
+    // 3 rows of short names (2, 2, 1) + "Weiter" + finish/cancel
+    assert_eq!(kb_a.inline_keyboard.len(), 5);
+    assert_eq!(
+        kb_a.inline_keyboard[0][1].kind,
+        InlineKeyboardButtonKind::CallbackData(format!("{}1", PARTNER_TOGGLE_PREFIX))
+    );
+    assert_eq!(kb_a.inline_keyboard[3][0].text, "➡️ Weiter");
 
     // Ensure User B's partner is isolated from User A and vice versa
     let (suggestions_b, _, _) = prepare_partner_step(&db, user_b).await.unwrap();
@@ -429,7 +437,7 @@ async fn test_dynamic_dialogue_state_transitions() {
         entry_type: "detailed",
         timestamp: "2026-10-10 10:00",
         company: Some("Mit anderer Person"),
-        partner_name: Some("Julia"),
+        partners: &strings(&["Julia"]),
         location: Some("Zuhause"),
         quality: Some(9),
         ..Default::default()
@@ -437,7 +445,7 @@ async fn test_dynamic_dialogue_state_transitions() {
     .await
     .unwrap();
 
-    // 1. User chooses partner -> enters State::PartnerName with dynamic suggestions
+    // 1. User chooses partner -> enters State::Partners with dynamic suggestions
     let (partner_suggestions, _, _) = prepare_partner_step(&db, user_id).await.unwrap();
     let mut draft = DraftEntry {
         r#type: "detailed".to_string(),
@@ -445,21 +453,13 @@ async fn test_dynamic_dialogue_state_transitions() {
         company: Some("Mit anderer Person".to_string()),
         ..Default::default()
     };
-    let partner_state = State::PartnerName {
-        draft: draft.clone(),
-        suggestions: partner_suggestions.clone(),
-        last_keyboard_msg_id: Some(10),
-    };
+    let mut selected = BTreeSet::new();
 
-    // 2. Selecting partner index 0 resolves "Julia" and advances to State::Location
-    let chosen_partner = match &partner_state {
-        State::PartnerName { suggestions, .. } => {
-            resolve_suggestion_index("PARTNER_IDX_0", PARTNER_PREFIX, suggestions)
-        }
-        _ => None,
-    };
-    assert_eq!(chosen_partner.as_deref(), Some("Julia"));
-    draft.partner_name = chosen_partner;
+    // 2. Toggling person 0 selects "Julia"; "Weiter" advances to State::Location
+    let idx = parse_partner_toggle_index("PARTNER_TOGGLE_0", partner_suggestions.len()).unwrap();
+    selected.insert(idx);
+    draft.partners = selected_partners(&partner_suggestions, &selected);
+    assert_eq!(draft.partners, strings(&["Julia"]));
 
     let (location_suggestions, _, _) = prepare_location_step(&db, user_id).await.unwrap();
     let location_state = State::Location {
@@ -483,7 +483,7 @@ async fn test_dynamic_dialogue_state_transitions() {
         last_keyboard_msg_id: Some(10),
     };
     assert_eq!(quality_state.last_keyboard_msg_id(), Some(10));
-    assert_eq!(draft.partner_name.as_deref(), Some("Julia"));
+    assert_eq!(draft.partners, strings(&["Julia"]));
     assert_eq!(draft.location.as_deref(), Some("Zuhause"));
 }
 
@@ -547,14 +547,14 @@ fn test_keywords_prompt_text() {
 }
 
 #[test]
-fn test_keywords_alert_texts() {
+fn test_selection_alert_texts() {
     assert_eq!(
-        KEYWORDS_STALE_MESSAGE_ALERT,
+        SELECTION_STALE_MESSAGE_ALERT,
         "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht."
     );
     // Telegram limits callback alert texts to 200 characters
-    assert!(KEYWORDS_STALE_MESSAGE_ALERT.chars().count() <= 200);
-    assert!(KEYWORDS_INACTIVE_ALERT.chars().count() <= 200);
+    assert!(SELECTION_STALE_MESSAGE_ALERT.chars().count() <= 200);
+    assert!(SELECTION_INACTIVE_ALERT.chars().count() <= 200);
 }
 
 #[test]
@@ -750,9 +750,10 @@ fn test_draft_for_finish_before_keyword_step_keeps_keywords_unset() {
             draft: draft.clone(),
             last_keyboard_msg_id: Some(1),
         },
-        State::PartnerName {
+        State::Partners {
             draft: draft.clone(),
-            suggestions: vec!["Julia".to_string()],
+            partners: vec!["Julia".to_string()],
+            selected: BTreeSet::new(),
             last_keyboard_msg_id: Some(1),
         },
         State::Location {
@@ -854,7 +855,7 @@ fn test_draft_entry_serde_round_trip_with_keywords() {
         r#type: "detailed".to_string(),
         timestamp: Some("2026-10-20 18:00".to_string()),
         company: Some("Alleine".to_string()),
-        partner_name: None,
+        partners: Vec::new(),
         location: Some("Zuhause".to_string()),
         quality: Some(9),
         keywords: Some(vec!["Entspannt".to_string(), "Romantisch".to_string()]),
@@ -890,6 +891,8 @@ fn test_draft_entry_serde_round_trip_with_keywords() {
     let legacy_draft: DraftEntry = serde_json::from_str(legacy).unwrap();
     assert_eq!(legacy_draft.keywords, None);
     assert_eq!(legacy_draft.quality, Some(5));
+    // ... and without partners (the old single "partner_name" field is ignored)
+    assert!(legacy_draft.partners.is_empty());
 }
 
 #[test]
@@ -1067,7 +1070,7 @@ fn test_add_typed_keywords_adds_and_preselects_new_keyword() {
 
     assert_eq!(
         result,
-        TypedKeywords {
+        TypedSelection {
             added: strings(&["Abends"]),
             ..Default::default()
         }
@@ -1106,7 +1109,7 @@ fn test_add_typed_keywords_selects_existing_options_case_insensitively() {
     // Nothing new: the shown options keep their spelling and get selected
     assert_eq!(
         result,
-        TypedKeywords {
+        TypedSelection {
             selected: strings(&["Entspannt", "Dusche", "Intensiv"]),
             ..Default::default()
         }
@@ -1202,11 +1205,11 @@ fn test_add_typed_keywords_rejects_new_keyword_when_all_custom_selected() {
 fn test_format_typed_keywords_reply() {
     // No keyword at all: the hint
     assert_eq!(
-        format_typed_keywords_reply(&TypedKeywords::default()),
+        format_typed_keywords_reply(&TypedSelection::default()),
         KEYWORDS_TEXT_HINT
     );
 
-    let reply = format_typed_keywords_reply(&TypedKeywords {
+    let reply = format_typed_keywords_reply(&TypedSelection {
         added: strings(&["Abends", "<b>&"]),
         selected: strings(&["Entspannt"]),
         too_long: 1,
@@ -1222,7 +1225,7 @@ fn test_format_typed_keywords_reply() {
         )
     );
 
-    let reply = format_typed_keywords_reply(&TypedKeywords {
+    let reply = format_typed_keywords_reply(&TypedSelection {
         too_long: 2,
         no_room: strings(&["Neu"]),
         ..Default::default()
@@ -1334,6 +1337,379 @@ async fn test_typed_custom_keyword_is_offered_again_only_to_its_user() {
     assert_eq!(
         prepare_keywords_step(&db, user_b, &defaults).await.unwrap(),
         strings(&["dusche"])
+    );
+}
+
+// =============================================================================
+// Partner selection (several persons per entry)
+// =============================================================================
+
+/// Labels of the partner toggle buttons, with their ☑️/⬜ icon.
+fn partner_button_labels(kb: &InlineKeyboardMarkup) -> Vec<String> {
+    kb.inline_keyboard
+        .iter()
+        .flatten()
+        .filter(|btn| {
+            matches!(&btn.kind, InlineKeyboardButtonKind::CallbackData(data)
+                if data.starts_with(PARTNER_TOGGLE_PREFIX))
+        })
+        .map(|btn| btn.text.clone())
+        .collect()
+}
+
+/// Persons "P1" .. "P<count>".
+fn numbered_partners(count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("P{}", i)).collect()
+}
+
+fn partner_draft() -> DraftEntry {
+    DraftEntry {
+        r#type: "detailed".to_string(),
+        timestamp: Some("2026-10-20 18:00".to_string()),
+        company: Some("Mit anderer Person".to_string()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_partners_prompt_and_hint_texts() {
+    assert_eq!(
+        get_partners_prompt_text(&[]),
+        "👥 Mit wem? Schick den Namen als Nachricht (mehrere mit Komma getrennt). \
+        Tippe dann auf Weiter:"
+    );
+    assert_eq!(
+        get_partners_prompt_text(&strings(&["Julia"])),
+        "👥 Mit wem? Wähle beliebig viele Personen aus oder schick einen neuen Namen \
+        als Nachricht. Tippe dann auf Weiter:"
+    );
+    assert!(PARTNERS_TEXT_HINT.contains("Kein Name erkannt"));
+    assert!(PARTNERS_FOLLOW_UP_PROMPT.contains("➡️ Weiter"));
+}
+
+#[test]
+fn test_parse_partner_toggle_index() {
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_0", 3), Some(0));
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_2", 3), Some(2));
+
+    // Out of bounds, malformed, or foreign callback data
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_3", 3), None);
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_0", 0), None);
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_-1", 3), None);
+    assert_eq!(parse_partner_toggle_index("PARTNER_TOGGLE_x", 3), None);
+    assert_eq!(parse_partner_toggle_index("KW_TOGGLE_0", 3), None);
+    assert_eq!(parse_partner_toggle_index(PARTNERS_DONE, 3), None);
+
+    // Never beyond the shown persons, even if more are passed
+    let last = format!("{}{}", PARTNER_TOGGLE_PREFIX, MAX_SHOWN_PARTNERS - 1);
+    let beyond = format!("{}{}", PARTNER_TOGGLE_PREFIX, MAX_SHOWN_PARTNERS);
+    assert_eq!(
+        parse_partner_toggle_index(&last, 50),
+        Some(MAX_SHOWN_PARTNERS - 1)
+    );
+    assert_eq!(parse_partner_toggle_index(&beyond, 50), None);
+}
+
+#[test]
+fn test_add_typed_partners_adds_several_names_preselected() {
+    let mut partners = strings(&["Julia", "Alex"]);
+    let mut selected = BTreeSet::from([1]);
+
+    // A threesome: two new names at once, separated by a comma and a line break
+    let result = add_typed_partners(" Sam ,\nMika", &mut partners, &mut selected);
+
+    assert_eq!(
+        result,
+        TypedSelection {
+            added: strings(&["Sam", "Mika"]),
+            ..Default::default()
+        }
+    );
+    assert_eq!(partners, strings(&["Julia", "Alex", "Sam", "Mika"]));
+    assert_eq!(selected, BTreeSet::from([1, 2, 3]));
+    assert_eq!(
+        selected_partners(&partners, &selected),
+        strings(&["Alex", "Sam", "Mika"])
+    );
+
+    // The keyboard shows them right away as selected buttons
+    let kb = get_partners_keyboard(&partners, &selected);
+    assert_eq!(
+        partner_button_labels(&kb),
+        strings(&["⬜ Julia", "☑️ Alex", "☑️ Sam", "☑️ Mika"])
+    );
+    assert!(kb
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|btn| btn.text == "➡️ Weiter (3)"));
+
+    // A new person's button can be toggled off again like any other
+    let idx = parse_partner_toggle_index("PARTNER_TOGGLE_2", partners.len()).unwrap();
+    assert!(selected.remove(&idx));
+    assert_eq!(
+        selected_partners(&partners, &selected),
+        strings(&["Alex", "Mika"])
+    );
+}
+
+#[test]
+fn test_add_typed_partners_selects_shown_person_case_insensitively() {
+    let mut partners = strings(&["Julia", "Alex"]);
+    let mut selected = BTreeSet::new();
+
+    let result = add_typed_partners("julia, ALEX, Julia", &mut partners, &mut selected);
+
+    // Nothing new: the shown persons keep their spelling and get selected once
+    assert_eq!(
+        result,
+        TypedSelection {
+            selected: strings(&["Julia", "Alex"]),
+            ..Default::default()
+        }
+    );
+    assert_eq!(partners, strings(&["Julia", "Alex"]));
+    assert_eq!(selected, BTreeSet::from([0, 1]));
+}
+
+#[test]
+fn test_add_typed_partners_validates_length_in_characters() {
+    let mut partners = Vec::new();
+    let mut selected = BTreeSet::new();
+    let max_len_umlauts = "ä".repeat(MAX_PARTNER_NAME_LENGTH);
+    let too_long = "X".repeat(MAX_PARTNER_NAME_LENGTH + 1);
+
+    let result = add_typed_partners(
+        &format!("{}, {}, {}", too_long, max_len_umlauts, too_long),
+        &mut partners,
+        &mut selected,
+    );
+
+    assert_eq!(result.added, vec![max_len_umlauts.clone()]);
+    assert_eq!(result.too_long, 2);
+    assert_eq!(partners, vec![max_len_umlauts]);
+    assert_eq!(selected, BTreeSet::from([0]));
+
+    // Messages without any name change nothing
+    for input in ["", "   ", " , ,\n ,"] {
+        let mut partners = strings(&["Julia"]);
+        let mut selected = BTreeSet::from([0]);
+        let result = add_typed_partners(input, &mut partners, &mut selected);
+        assert!(result.is_empty(), "{:?}", input);
+        assert_eq!(partners, strings(&["Julia"]));
+        assert_eq!(selected, BTreeSet::from([0]));
+    }
+}
+
+#[test]
+fn test_add_typed_partners_replaces_last_unselected_person_when_full() {
+    let mut partners = numbered_partners(MAX_SHOWN_PARTNERS);
+    // P1 and P10 are selected, P9 is the last unselected one
+    let mut selected = BTreeSet::from([0, 9]);
+
+    let result = add_typed_partners("Neu", &mut partners, &mut selected);
+
+    assert_eq!(result.added, strings(&["Neu"]));
+    assert_eq!(
+        partners,
+        strings(&["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P10", "Neu"])
+    );
+    assert_eq!(partners.len(), MAX_SHOWN_PARTNERS);
+    // The selection still refers to the same persons
+    assert_eq!(
+        selected_partners(&partners, &selected),
+        strings(&["P1", "P10", "Neu"])
+    );
+}
+
+#[test]
+fn test_add_typed_partners_rejects_new_name_when_all_selected() {
+    let mut partners = numbered_partners(MAX_SHOWN_PARTNERS);
+    let mut selected: BTreeSet<usize> = (0..MAX_SHOWN_PARTNERS).collect();
+
+    let result = add_typed_partners("Neu, neu, p3", &mut partners, &mut selected);
+
+    assert_eq!(result.no_room, strings(&["Neu"]));
+    assert!(result.added.is_empty());
+    assert_eq!(result.selected, strings(&["P3"]));
+    assert_eq!(partners, numbered_partners(MAX_SHOWN_PARTNERS));
+    assert_eq!(selected, (0..MAX_SHOWN_PARTNERS).collect());
+}
+
+#[test]
+fn test_format_typed_partners_reply() {
+    // No name at all: the hint
+    assert_eq!(
+        format_typed_partners_reply(&TypedSelection::default()),
+        PARTNERS_TEXT_HINT
+    );
+
+    let reply = format_typed_partners_reply(&TypedSelection {
+        added: strings(&["Sam", "<b>&"]),
+        selected: strings(&["Julia"]),
+        too_long: 1,
+        no_room: Vec::new(),
+    });
+    assert_eq!(
+        reply,
+        format!(
+            "✅ Neu hinzugefügt: <b>Sam</b>, <b>&lt;b&gt;&amp;</b>\n\
+             ☑️ Ausgewählt: <b>Julia</b>\n\
+             ⚠️ Ein Name ist zu lang (max. 100 Zeichen) und wurde nicht übernommen.\n\n{}",
+            PARTNERS_FOLLOW_UP_PROMPT
+        )
+    );
+
+    let reply = format_typed_partners_reply(&TypedSelection {
+        too_long: 2,
+        no_room: numbered_partners(7),
+        ..Default::default()
+    });
+    assert!(
+        reply.contains("⚠️ 2 Namen sind zu lang (max. 100 Zeichen) und wurden nicht übernommen.")
+    );
+    assert!(reply.contains(
+        "⚠️ Kein Platz mehr für <b>P1</b>, <b>P2</b>, <b>P3</b>, <b>P4</b>, <b>P5</b> \
+         und 2 weitere: Es passen höchstens 10 Personen in die Auswahl"
+    ));
+    assert!(reply.ends_with(PARTNERS_FOLLOW_UP_PROMPT));
+}
+
+#[test]
+fn test_draft_for_finish_in_partner_step_takes_selected_persons() {
+    // "Fertigstellen" in the partner step saves the selected persons
+    let finished = draft_for_finish(
+        State::Partners {
+            draft: partner_draft(),
+            partners: strings(&["Julia", "Alex", "Sam"]),
+            selected: BTreeSet::from([2, 0]),
+            last_keyboard_msg_id: Some(1),
+        },
+        &config_keywords(),
+    );
+    // Stored in button order, not in click order; the keyword step was not reached
+    assert_eq!(finished.partners, strings(&["Julia", "Sam"]));
+    assert_eq!(finished.keywords, None);
+    assert!(format_detailed_summary(&finished)
+        .contains("👥 <b>Begleitung:</b> Mit anderen Personen (Julia, Sam)"));
+
+    // Without a selection no person is saved
+    let none = draft_for_finish(
+        State::Partners {
+            draft: partner_draft(),
+            partners: strings(&["Julia"]),
+            selected: BTreeSet::new(),
+            last_keyboard_msg_id: Some(1),
+        },
+        &config_keywords(),
+    );
+    assert!(none.partners.is_empty());
+    assert!(format_detailed_summary(&none).contains("👥 <b>Begleitung:</b> Mit anderer Person\n"));
+
+    // Later steps keep the persons chosen with "Weiter"
+    let mut draft = partner_draft();
+    draft.partners = strings(&["Julia", "Alex"]);
+    let later = draft_for_finish(
+        State::Quality {
+            draft: draft.clone(),
+            last_keyboard_msg_id: Some(1),
+        },
+        &config_keywords(),
+    );
+    assert_eq!(later.partners, draft.partners);
+}
+
+#[test]
+fn test_partner_callbacks_only_accepted_from_current_message() {
+    // The company message (id 10) is edited into the partner selection
+    let state = State::Partners {
+        draft: partner_draft(),
+        partners: strings(&["Julia"]),
+        selected: BTreeSet::new(),
+        last_keyboard_msg_id: Some(10),
+    };
+    assert!(is_current_keyboard(state.last_keyboard_msg_id(), 10));
+    assert!(!is_current_keyboard(state.last_keyboard_msg_id(), 9));
+}
+
+#[test]
+fn test_state_partners_serde_round_trip() {
+    let state = State::Partners {
+        draft: DraftEntry {
+            partners: strings(&["Julia"]),
+            ..partner_draft()
+        },
+        partners: strings(&["Julia", "Alex", "Sam"]),
+        selected: BTreeSet::from([0, 2]),
+        last_keyboard_msg_id: Some(99),
+    };
+
+    let json = serde_json::to_string(&state).unwrap();
+    let restored: State = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, state);
+}
+
+#[tokio::test]
+async fn test_several_partners_are_saved_and_offered_again_only_to_their_user() {
+    let (db, _tmp) = create_test_db().await;
+    let user_a = 7201;
+    let user_b = 7202;
+
+    // User A: no partners yet, types two names and saves the entry
+    let (mut partners, _, _) = prepare_partner_step(&db, user_a).await.unwrap();
+    assert!(partners.is_empty());
+    let mut selected = BTreeSet::new();
+    add_typed_partners("Julia, Alex", &mut partners, &mut selected);
+    let mut draft = partner_draft();
+    draft.partners = selected_partners(&partners, &selected);
+
+    let id = db
+        .add_entry(NewEntry {
+            user_id: user_a,
+            entry_type: "detailed",
+            timestamp: draft.timestamp.as_deref().unwrap(),
+            company: draft.company.as_deref(),
+            partners: &draft.partners,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let entry = db.get_entry_by_id(id, user_a).await.unwrap().unwrap();
+    assert_eq!(entry.partner_name.as_deref(), Some("Julia, Alex"));
+
+    // The next entry of user A offers both persons separately, user B none
+    let (partners_a, _, kb_a) = prepare_partner_step(&db, user_a).await.unwrap();
+    assert_eq!(partners_a, strings(&["Alex", "Julia"]));
+    assert_eq!(
+        partner_button_labels(&kb_a),
+        strings(&["⬜ Alex", "⬜ Julia"])
+    );
+    let (partners_b, _, _) = prepare_partner_step(&db, user_b).await.unwrap();
+    assert!(partners_b.is_empty());
+
+    // User B typing the same name creates user B's own person, not a link to A's
+    let mut partners_b = partners_b;
+    let mut selected_b = BTreeSet::new();
+    let result = add_typed_partners("julia", &mut partners_b, &mut selected_b);
+    assert_eq!(result.added, strings(&["julia"]));
+    db.add_entry(NewEntry {
+        user_id: user_b,
+        entry_type: "detailed",
+        timestamp: "2026-10-21 18:00",
+        company: Some("Mit anderer Person"),
+        partners: &selected_partners(&partners_b, &selected_b),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        prepare_partner_step(&db, user_a).await.unwrap().0,
+        strings(&["Alex", "Julia"])
+    );
+    assert_eq!(
+        prepare_partner_step(&db, user_b).await.unwrap().0,
+        strings(&["julia"])
     );
 }
 

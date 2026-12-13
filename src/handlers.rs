@@ -17,6 +17,7 @@ use crate::keyboards::*;
 use crate::models::{
     DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
     MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
+    MAX_SHOWN_PARTNERS,
 };
 use crate::utils::{
     format_detailed_summary, format_entries_list_text, format_statistics_text, generate_csv_export,
@@ -55,9 +56,13 @@ pub enum State {
         draft: DraftEntry,
         last_keyboard_msg_id: Option<i32>,
     },
-    PartnerName {
+    /// Partner selection. `partners` are the persons shown as buttons: the
+    /// user's most frequent partners, then the names typed in during this
+    /// step (see `add_typed_partners`); `selected` holds indices into them.
+    Partners {
         draft: DraftEntry,
-        suggestions: Vec<String>,
+        partners: Vec<String>,
+        selected: BTreeSet<usize>,
         last_keyboard_msg_id: Option<i32>,
     },
     Location {
@@ -105,7 +110,7 @@ impl State {
                 last_keyboard_msg_id,
                 ..
             }
-            | State::PartnerName {
+            | State::Partners {
                 last_keyboard_msg_id,
                 ..
             }
@@ -150,15 +155,17 @@ pub async fn clear_previous_keyboard(bot: &Bot, chat_id: ChatId, msg_id: Option<
     }
 }
 
-/// Maximum number of top location/partner suggestions shown in inline keyboards.
+/// Maximum number of top location suggestions shown in the location keyboard.
 pub const TOP_SUGGESTIONS_LIMIT: i64 = 4;
 
-/// Return the appropriate partner prompt text depending on available suggestions.
-pub fn get_partner_name_prompt_text(partners: &[String]) -> &'static str {
+/// Return the partner prompt text depending on whether persons are shown.
+pub fn get_partners_prompt_text(partners: &[String]) -> &'static str {
     if partners.is_empty() {
-        "💬 Bitte gib den Namen der Person als Text ein:"
+        "👥 Mit wem? Schick den Namen als Nachricht (mehrere mit Komma getrennt). \
+        Tippe dann auf Weiter:"
     } else {
-        "👥 Mit welcher Person? Wähle einen Vorschlag oder gib einen neuen Namen als Text ein:"
+        "👥 Mit wem? Wähle beliebig viele Personen aus oder schick einen neuen Namen \
+        als Nachricht. Tippe dann auf Weiter:"
     }
 }
 
@@ -171,14 +178,16 @@ pub fn get_location_prompt_text(locations: &[String]) -> &'static str {
     }
 }
 
-/// Fetch the user's top partners and build the corresponding prompt and keyboard.
+/// Fetch the persons offered to `user_id` in the partner step (this user's
+/// `MAX_SHOWN_PARTNERS` most frequent partners, none selected) and build the
+/// corresponding prompt and keyboard. Partners of other users are never read.
 pub async fn prepare_partner_step(
     db: &Database,
     user_id: i64,
 ) -> Result<(Vec<String>, &'static str, InlineKeyboardMarkup), crate::database::DbError> {
-    let top_partners = db.get_top_partners(user_id, TOP_SUGGESTIONS_LIMIT).await?;
-    let prompt = get_partner_name_prompt_text(&top_partners);
-    let keyboard = get_partner_name_keyboard(&top_partners);
+    let top_partners = db.get_top_partners(user_id, MAX_SHOWN_PARTNERS).await?;
+    let prompt = get_partners_prompt_text(&top_partners);
+    let keyboard = get_partners_keyboard(&top_partners, &BTreeSet::new());
     Ok((top_partners, prompt, keyboard))
 }
 
@@ -234,13 +243,24 @@ pub const KEYWORDS_TEXT_HINT: &str = "⚠️ <b>Kein Stichwort erkannt!</b>\n\n\
 pub const KEYWORDS_FOLLOW_UP_PROMPT: &str = "🏷️ Wähle weitere Stichworte aus oder schick \
     noch eins. Tippe dann auf <b>➡️ Weiter</b>:";
 
-/// Alert shown when a keyword button is pressed but no keyword selection is active.
-pub const KEYWORDS_INACTIVE_ALERT: &str =
+/// Hint sent when a message in the partner step contains no name (no text, or
+/// only separators and whitespace).
+pub const PARTNERS_TEXT_HINT: &str = "⚠️ <b>Kein Name erkannt!</b>\n\n\
+    Schick den Namen als Text (mehrere mit Komma getrennt) oder wähle über die \
+    Buttons aus und tippe dann auf <b>➡️ Weiter</b>:";
+
+/// Prompt below the feedback after names were typed in.
+pub const PARTNERS_FOLLOW_UP_PROMPT: &str = "👥 Wähle weitere Personen aus oder schick \
+    noch einen Namen. Tippe dann auf <b>➡️ Weiter</b>:";
+
+/// Alert shown when a keyword or partner button is pressed but that selection
+/// is not active.
+pub const SELECTION_INACTIVE_ALERT: &str =
     "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte starte mit /orgasmus neu.";
 
-/// Alert shown when a keyword button of an older message is pressed while the
-/// keyword selection is active in a newer message.
-pub const KEYWORDS_STALE_MESSAGE_ALERT: &str =
+/// Alert shown when a keyword or partner button of an older message is
+/// pressed while the selection is active in a newer message.
+pub const SELECTION_STALE_MESSAGE_ALERT: &str =
     "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht.";
 
 /// Return true if a callback comes from the message that currently holds the
@@ -252,26 +272,66 @@ pub fn is_current_keyboard(state_msg_id: Option<i32>, callback_msg_id: i32) -> b
 /// Prompt shown above the description keyboard.
 pub const DESCRIPTION_PROMPT_TEXT: &str = "📝 Möchtest du noch eine Beschreibung hinzufügen? Schicke einfach eine Nachricht oder klicke auf Fertigstellen:";
 
+/// Parse a toggle callback (`prefix` followed by an index) into an index below
+/// `option_count.min(max_shown)`; `None` for malformed data or other indices.
+fn parse_toggle_index(
+    data: &str,
+    prefix: &str,
+    option_count: usize,
+    max_shown: usize,
+) -> Option<usize> {
+    let idx = data.strip_prefix(prefix)?.parse::<usize>().ok()?;
+    (idx < option_count.min(max_shown)).then_some(idx)
+}
+
+/// Return the first `max_shown` options whose index is in `selected`, in
+/// display order, ignoring unknown indices.
+fn selected_options(
+    options: &[String],
+    selected: &BTreeSet<usize>,
+    max_shown: usize,
+) -> Vec<String> {
+    options
+        .iter()
+        .take(max_shown)
+        .enumerate()
+        .filter(|(idx, _)| selected.contains(idx))
+        .map(|(_, option)| option.clone())
+        .collect()
+}
+
 /// Parse a keyword toggle callback (e.g. "KW_TOGGLE_3") into a valid index.
 /// Returns `None` for malformed data or indices outside the `option_count`
 /// shown keyword options.
 pub fn parse_keyword_toggle_index(data: &str, option_count: usize) -> Option<usize> {
-    let idx = data
-        .strip_prefix(KEYWORD_TOGGLE_PREFIX)?
-        .parse::<usize>()
-        .ok()?;
-    (idx < option_count.min(MAX_SHOWN_KEYWORDS)).then_some(idx)
+    parse_toggle_index(
+        data,
+        KEYWORD_TOGGLE_PREFIX,
+        option_count,
+        MAX_SHOWN_KEYWORDS,
+    )
 }
 
 /// Return the selected keyword options in display order, ignoring unknown indices.
 pub fn selected_keywords(options: &[String], selected: &BTreeSet<usize>) -> Vec<String> {
-    options
-        .iter()
-        .take(MAX_SHOWN_KEYWORDS)
-        .enumerate()
-        .filter(|(idx, _)| selected.contains(idx))
-        .map(|(_, keyword)| keyword.clone())
-        .collect()
+    selected_options(options, selected, MAX_SHOWN_KEYWORDS)
+}
+
+/// Parse a partner toggle callback (e.g. "PARTNER_TOGGLE_3") into a valid
+/// index. Returns `None` for malformed data or indices outside the
+/// `partner_count` shown persons.
+pub fn parse_partner_toggle_index(data: &str, partner_count: usize) -> Option<usize> {
+    parse_toggle_index(
+        data,
+        PARTNER_TOGGLE_PREFIX,
+        partner_count,
+        MAX_SHOWN_PARTNERS,
+    )
+}
+
+/// Return the selected persons in display order, ignoring unknown indices.
+pub fn selected_partners(partners: &[String], selected: &BTreeSet<usize>) -> Vec<String> {
+    selected_options(partners, selected, MAX_SHOWN_PARTNERS)
 }
 
 /// The keyword options of the keyword step in button order: up to
@@ -304,27 +364,104 @@ pub async fn prepare_keywords_step(
         .await
 }
 
-/// Result of `add_typed_keywords`, used for the reply to the typed message.
+/// Result of adding names typed in during a multi-select step (keywords or
+/// persons), used for the reply to the typed message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TypedKeywords {
-    /// New custom keywords, appended to the options and selected.
+pub struct TypedSelection {
+    /// New options, appended to the shown ones and selected.
     pub added: Vec<String>,
-    /// Keywords that were already shown (default or custom) and are now selected.
+    /// Typed names that were already shown and are now selected.
     pub selected: Vec<String>,
-    /// Number of typed keywords longer than `MAX_KEYWORD_LENGTH` characters.
+    /// Number of typed names over the step's length limit.
     pub too_long: usize,
-    /// New keywords that did not fit because all shown custom keywords are selected.
+    /// New names that did not fit because all addable options are selected.
     pub no_room: Vec<String>,
 }
 
-impl TypedKeywords {
-    /// True if the message contained no keyword at all.
+impl TypedSelection {
+    /// True if the message contained no name at all.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty()
             && self.selected.is_empty()
             && self.too_long == 0
             && self.no_room.is_empty()
     }
+}
+
+/// Add names typed in during a multi-select step to the selection.
+///
+/// The shown options are `fixed` followed by `addable`; indices in `selected`
+/// refer to this order. `input` may contain several names separated by commas
+/// or line breaks; each one is trimmed and empty items are skipped. A name
+/// that matches a shown option case-insensitively selects that option. Any
+/// other name with at most `max_length` characters is appended to `addable`
+/// and selected.
+///
+/// If `max_addable` options are in `addable` already, the last one that is
+/// not selected makes room. If all of them are selected, the new name is
+/// rejected (`no_room`). Indices in `selected` keep pointing at the same names.
+fn add_typed_options(
+    input: &str,
+    fixed: &[String],
+    addable: &mut Vec<String>,
+    max_addable: usize,
+    max_length: usize,
+    selected: &mut BTreeSet<usize>,
+) -> TypedSelection {
+    let fixed_count = fixed.len();
+    addable.truncate(max_addable);
+    let mut result = TypedSelection::default();
+
+    for item in input.split([',', '\n']) {
+        let name = item.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if name.chars().count() > max_length {
+            result.too_long += 1;
+            continue;
+        }
+
+        let lowered = name.to_lowercase();
+        let existing = fixed
+            .iter()
+            .chain(addable.iter())
+            .enumerate()
+            .find(|(_, option)| option.to_lowercase() == lowered)
+            .map(|(idx, option)| (idx, option.clone()));
+        if let Some((idx, option)) = existing {
+            selected.insert(idx);
+            if !result.added.contains(&option) && !result.selected.contains(&option) {
+                result.selected.push(option);
+            }
+            continue;
+        }
+
+        if addable.len() >= max_addable {
+            let unselected = (0..addable.len())
+                .rev()
+                .find(|i| !selected.contains(&(fixed_count + i)));
+            let Some(free) = unselected else {
+                if !result.no_room.iter().any(|n| n.to_lowercase() == lowered) {
+                    result.no_room.push(name.to_string());
+                }
+                continue;
+            };
+            addable.remove(free);
+            let removed = fixed_count + free;
+            *selected = selected
+                .iter()
+                .filter(|&&idx| idx != removed)
+                .map(|&idx| if idx > removed { idx - 1 } else { idx })
+                .collect();
+        }
+
+        addable.push(name.to_string());
+        selected.insert(fixed_count + addable.len() - 1);
+        result.added.push(name.to_string());
+    }
+
+    result
 }
 
 /// Add keywords typed in during the keyword step to the selection.
@@ -344,72 +481,64 @@ pub fn add_typed_keywords(
     default_keywords: &[String],
     custom_keywords: &mut Vec<String>,
     selected: &mut BTreeSet<usize>,
-) -> TypedKeywords {
-    let default_count = default_keywords.len().min(MAX_DEFAULT_KEYWORDS);
-    custom_keywords.truncate(MAX_CUSTOM_KEYWORDS);
-    let mut result = TypedKeywords::default();
-
-    for item in input.split([',', '\n']) {
-        let keyword = item.trim();
-        if keyword.is_empty() {
-            continue;
-        }
-        if keyword.chars().count() > MAX_KEYWORD_LENGTH {
-            result.too_long += 1;
-            continue;
-        }
-
-        let lowered = keyword.to_lowercase();
-        let options = keyword_options(default_keywords, custom_keywords);
-        if let Some(idx) = options.iter().position(|o| o.to_lowercase() == lowered) {
-            selected.insert(idx);
-            let name = &options[idx];
-            if !result.added.contains(name) && !result.selected.contains(name) {
-                result.selected.push(name.clone());
-            }
-            continue;
-        }
-
-        if custom_keywords.len() >= MAX_CUSTOM_KEYWORDS {
-            let unselected = (0..custom_keywords.len())
-                .rev()
-                .find(|i| !selected.contains(&(default_count + i)));
-            let Some(free) = unselected else {
-                if !result.no_room.iter().any(|k| k.to_lowercase() == lowered) {
-                    result.no_room.push(keyword.to_string());
-                }
-                continue;
-            };
-            custom_keywords.remove(free);
-            let removed = default_count + free;
-            *selected = selected
-                .iter()
-                .filter(|&&idx| idx != removed)
-                .map(|&idx| if idx > removed { idx - 1 } else { idx })
-                .collect();
-        }
-
-        custom_keywords.push(keyword.to_string());
-        selected.insert(default_count + custom_keywords.len() - 1);
-        result.added.push(keyword.to_string());
-    }
-
-    result
+) -> TypedSelection {
+    let shown_defaults = &default_keywords[..default_keywords.len().min(MAX_DEFAULT_KEYWORDS)];
+    add_typed_options(
+        input,
+        shown_defaults,
+        custom_keywords,
+        MAX_CUSTOM_KEYWORDS,
+        MAX_KEYWORD_LENGTH,
+        selected,
+    )
 }
 
-/// Maximum number of rejected keywords named in the reply to typed keywords.
-pub const TYPED_KEYWORDS_REPLY_NAME_LIMIT: usize = 5;
+/// Add names typed in during the partner step to the selection.
+///
+/// Same rules as `add_typed_keywords`, with `partners` as the shown persons:
+/// several names can be separated by commas or line breaks, a name matching a
+/// shown person (ignoring case) selects that person, and any other name with
+/// at most `MAX_PARTNER_NAME_LENGTH` characters is appended and selected. If
+/// `MAX_SHOWN_PARTNERS` persons are shown already, the last one that is not
+/// selected makes room; if all are selected, the new name is rejected.
+pub fn add_typed_partners(
+    input: &str,
+    partners: &mut Vec<String>,
+    selected: &mut BTreeSet<usize>,
+) -> TypedSelection {
+    add_typed_options(
+        input,
+        &[],
+        partners,
+        MAX_SHOWN_PARTNERS,
+        MAX_PARTNER_NAME_LENGTH,
+        selected,
+    )
+}
 
-/// Format the HTML reply to keywords typed in during the keyword step.
-pub fn format_typed_keywords_reply(result: &TypedKeywords) -> String {
+/// Maximum number of rejected names named in the reply to typed keywords or
+/// partners.
+pub const TYPED_REPLY_NAME_LIMIT: usize = 5;
+
+/// Format the HTML reply to names typed in during a multi-select step:
+/// `hint` if the message held no name, otherwise one line each for added,
+/// selected, too long (`too_long_line(count)`) and rejected names
+/// (`no_room_line(names)`), followed by `follow_up`.
+fn format_typed_reply(
+    result: &TypedSelection,
+    hint: &str,
+    follow_up: &str,
+    too_long_line: impl Fn(usize) -> String,
+    no_room_line: impl Fn(&str) -> String,
+) -> String {
     if result.is_empty() {
-        return KEYWORDS_TEXT_HINT.to_string();
+        return hint.to_string();
     }
 
-    let names = |keywords: &[String]| {
-        keywords
+    let names = |items: &[String]| {
+        items
             .iter()
-            .map(|k| format!("<b>{}</b>", html_escape::encode_text(k)))
+            .map(|item| format!("<b>{}</b>", html_escape::encode_text(item)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -421,38 +550,79 @@ pub fn format_typed_keywords_reply(result: &TypedKeywords) -> String {
     if !result.selected.is_empty() {
         lines.push(format!("☑️ Ausgewählt: {}", names(&result.selected)));
     }
-    match result.too_long {
-        0 => {}
-        1 => lines.push(format!(
-            "⚠️ Ein Stichwort ist zu lang (max. {} Zeichen) und wurde nicht übernommen.",
-            MAX_KEYWORD_LENGTH
-        )),
-        n => lines.push(format!(
-            "⚠️ {} Stichworte sind zu lang (max. {} Zeichen) und wurden nicht übernommen.",
-            n, MAX_KEYWORD_LENGTH
-        )),
+    if result.too_long > 0 {
+        lines.push(too_long_line(result.too_long));
     }
     if !result.no_room.is_empty() {
         // A pasted list can be long: name only the first ones, so the reply
         // stays far below Telegram's message length limit
-        let shown = result.no_room.len().min(TYPED_KEYWORDS_REPLY_NAME_LIMIT);
+        let shown = result.no_room.len().min(TYPED_REPLY_NAME_LIMIT);
         let mut rejected = names(&result.no_room[..shown]);
         if result.no_room.len() > shown {
             rejected.push_str(&format!(" und {} weitere", result.no_room.len() - shown));
         }
-        lines.push(format!(
-            "⚠️ Kein Platz mehr für {}: Es passen höchstens {} eigene Stichworte in die \
-            Auswahl, und alle sind ausgewählt. Wähle eines ab, um ein neues hinzuzufügen.",
-            rejected, MAX_CUSTOM_KEYWORDS
-        ));
+        lines.push(no_room_line(&rejected));
     }
 
-    format!("{}\n\n{}", lines.join("\n"), KEYWORDS_FOLLOW_UP_PROMPT)
+    format!("{}\n\n{}", lines.join("\n"), follow_up)
+}
+
+/// Format the HTML reply to keywords typed in during the keyword step.
+pub fn format_typed_keywords_reply(result: &TypedSelection) -> String {
+    format_typed_reply(
+        result,
+        KEYWORDS_TEXT_HINT,
+        KEYWORDS_FOLLOW_UP_PROMPT,
+        |count| match count {
+            1 => format!(
+                "⚠️ Ein Stichwort ist zu lang (max. {} Zeichen) und wurde nicht übernommen.",
+                MAX_KEYWORD_LENGTH
+            ),
+            n => format!(
+                "⚠️ {} Stichworte sind zu lang (max. {} Zeichen) und wurden nicht übernommen.",
+                n, MAX_KEYWORD_LENGTH
+            ),
+        },
+        |rejected| {
+            format!(
+                "⚠️ Kein Platz mehr für {}: Es passen höchstens {} eigene Stichworte in die \
+                Auswahl, und alle sind ausgewählt. Wähle eines ab, um ein neues hinzuzufügen.",
+                rejected, MAX_CUSTOM_KEYWORDS
+            )
+        },
+    )
+}
+
+/// Format the HTML reply to names typed in during the partner step.
+pub fn format_typed_partners_reply(result: &TypedSelection) -> String {
+    format_typed_reply(
+        result,
+        PARTNERS_TEXT_HINT,
+        PARTNERS_FOLLOW_UP_PROMPT,
+        |count| match count {
+            1 => format!(
+                "⚠️ Ein Name ist zu lang (max. {} Zeichen) und wurde nicht übernommen.",
+                MAX_PARTNER_NAME_LENGTH
+            ),
+            n => format!(
+                "⚠️ {} Namen sind zu lang (max. {} Zeichen) und wurden nicht übernommen.",
+                n, MAX_PARTNER_NAME_LENGTH
+            ),
+        },
+        |rejected| {
+            format!(
+                "⚠️ Kein Platz mehr für {}: Es passen höchstens {} Personen in die \
+                Auswahl, und alle sind ausgewählt. Wähle eine ab, um eine neue hinzuzufügen.",
+                rejected, MAX_SHOWN_PARTNERS
+            )
+        },
+    )
 }
 
 /// Build the draft to persist when "✅ Fertigstellen" is pressed in `state`.
 ///
-/// In `State::Keywords` the current selection counts as completing the keyword
+/// In `State::Partners` the selected persons are taken over. In
+/// `State::Keywords` the current selection counts as completing the keyword
 /// step (`Some`, possibly empty); `default_keywords` and the state's custom
 /// keywords form the options the selection refers to. Every other entry step
 /// keeps the draft's keywords as they are, so they stay `None` if the keyword
@@ -470,9 +640,17 @@ pub fn draft_for_finish(state: State, default_keywords: &[String]) -> DraftEntry
             draft.keywords = Some(selected_keywords(&options, &selected));
             draft
         }
+        State::Partners {
+            mut draft,
+            partners,
+            selected,
+            ..
+        } => {
+            draft.partners = selected_partners(&partners, &selected);
+            draft
+        }
         State::DateTime { draft, .. }
         | State::Company { draft, .. }
-        | State::PartnerName { draft, .. }
         | State::Location { draft, .. }
         | State::Quality { draft, .. }
         | State::Description { draft, .. } => draft,
@@ -618,6 +796,9 @@ pub async fn handle_command(
                 • <code>/orgasmus</code>: Startet die geführte Eingabe.\n\
                   - <b>Einfach:</b> Speichert sofort mit aktuellem Datum &amp; Uhrzeit.\n\
                   - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10), Stichworten und Notizen.\n\
+                  - <b>Begleitung:</b> Bei <b>👥 Mit anderer Person</b> wählst du beliebig viele Personen per Button aus (☑️/⬜), \
+                  z.B. für einen Dreier, und tippst dann auf <b>➡️ Weiter</b>. Neue Namen schickst du als Nachricht (mehrere mit Komma getrennt): \
+                  Sie werden sofort ausgewählt und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst).\n\
                   - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. \
                   Eigene Stichworte schickst du einfach als Nachricht (mehrere mit Komma getrennt): Sie werden sofort ausgewählt \
                   und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst). Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
@@ -764,7 +945,7 @@ async fn persist_entry_and_log(
         entry_type,
         timestamp: &timestamp,
         company: draft.and_then(|d| d.company.as_deref()),
-        partner_name: draft.and_then(|d| d.partner_name.as_deref()),
+        partners: draft.map(|d| d.partners.as_slice()).unwrap_or_default(),
         location: draft.and_then(|d| d.location.as_deref()),
         quality: draft.and_then(|d| d.quality),
         keywords: draft
@@ -893,59 +1074,36 @@ pub async fn handle_datetime_message(
     Ok(())
 }
 
-/// Handle text message in State::PartnerName.
-pub async fn handle_partner_name_message(
+/// Handle text message in State::Partners: the text adds new persons
+/// (several separated by commas), which are shown and preselected in a new
+/// partner keyboard. Only this chat's dialogue state is read and changed; the
+/// step is left only with "➡️ Weiter", "✅ Fertigstellen" or "❌ Abbruch".
+pub async fn handle_partners_message(
     bot: Bot,
     msg: Message,
     dialogue: MyDialogue,
-    db: Arc<Database>,
-    (draft, suggestions, last_msg_id): (DraftEntry, Vec<String>, Option<i32>),
+    (draft, mut partners, mut selected, last_msg_id): (
+        DraftEntry,
+        Vec<String>,
+        BTreeSet<usize>,
+        Option<i32>,
+    ),
 ) -> HandlerResult {
     clear_previous_keyboard(&bot, msg.chat.id, last_msg_id).await;
-    let partner_name = msg.text().unwrap_or("").trim().to_string();
 
-    if partner_name.chars().count() > MAX_PARTNER_NAME_LENGTH {
-        let sent = bot
-            .send_message(
-                msg.chat.id,
-                format!(
-                    "⚠️ <b>Name zu lang!</b>\n\n\
-                    Der Name darf maximal {} Zeichen lang sein (aktuell: {}). Bitte gib einen kürzeren Namen ein:",
-                    MAX_PARTNER_NAME_LENGTH,
-                    partner_name.chars().count()
-                ),
-            )
-            .parse_mode(ParseMode::Html)
-            .reply_markup(get_partner_name_keyboard(&suggestions))
-            .await?;
-
-        dialogue
-            .update(State::PartnerName {
-                draft,
-                suggestions,
-                last_keyboard_msg_id: Some(sent.id.0),
-            })
-            .await?;
-        return Ok(());
-    }
-
-    let mut updated_draft = draft;
-    if !partner_name.is_empty() {
-        updated_draft.partner_name = Some(partner_name);
-    }
-
-    let user_id = msg.from.as_ref().map(|u| u.id.0 as i64).unwrap_or(0);
-    let (top_locations, prompt, keyboard) = prepare_location_step(&db, user_id).await?;
+    let typed = add_typed_partners(msg.text().unwrap_or(""), &mut partners, &mut selected);
 
     let sent = bot
-        .send_message(msg.chat.id, prompt)
-        .reply_markup(keyboard)
+        .send_message(msg.chat.id, format_typed_partners_reply(&typed))
+        .parse_mode(ParseMode::Html)
+        .reply_markup(get_partners_keyboard(&partners, &selected))
         .await?;
 
     dialogue
-        .update(State::Location {
-            draft: updated_draft,
-            suggestions: top_locations,
+        .update(State::Partners {
+            draft,
+            partners,
+            selected,
             last_keyboard_msg_id: Some(sent.id.0),
         })
         .await?;
@@ -1110,6 +1268,42 @@ pub async fn handle_description_message(
     Ok(())
 }
 
+/// Answer a keyword or partner button pressed while that selection is not
+/// active with `SELECTION_INACTIVE_ALERT`.
+async fn answer_inactive_selection(bot: &Bot, q: &CallbackQuery) -> HandlerResult {
+    bot.answer_callback_query(q.id.clone())
+        .text(SELECTION_INACTIVE_ALERT)
+        .show_alert(true)
+        .await?;
+    Ok(())
+}
+
+/// If a keyword or partner callback does not come from the message holding
+/// the active selection (`state_msg_id`), answer it with
+/// `SELECTION_STALE_MESSAGE_ALERT` and return true; the caller then ignores it.
+async fn reject_stale_selection(
+    bot: &Bot,
+    q: &CallbackQuery,
+    data: &str,
+    state_msg_id: Option<i32>,
+    callback_msg_id: i32,
+) -> Result<bool, teloxide::RequestError> {
+    if is_current_keyboard(state_msg_id, callback_msg_id) {
+        return Ok(false);
+    }
+    log::debug!(
+        "Ignoring selection callback {} from stale message {} (current: {:?})",
+        data,
+        callback_msg_id,
+        state_msg_id
+    );
+    bot.answer_callback_query(q.id.clone())
+        .text(SELECTION_STALE_MESSAGE_ALERT)
+        .show_alert(true)
+        .await?;
+    Ok(true)
+}
+
 /// Handle all callback queries from inline buttons.
 pub async fn handle_callback_query(
     bot: Bot,
@@ -1257,7 +1451,7 @@ pub async fn handle_callback_query(
         };
 
         draft.company = Some("Alleine".to_string());
-        draft.partner_name = None;
+        draft.partners.clear();
 
         return edit_to_location_step(&bot, chat_id, message_id, &dialogue, &db, user_id, draft)
             .await;
@@ -1329,7 +1523,7 @@ pub async fn handle_callback_query(
         return Ok(());
     }
 
-    // 9. Company: Partner
+    // 9. Company: Partner -> multi-select of persons
     if data == COMPANY_PARTNER {
         bot.answer_callback_query(q.id.clone()).await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
@@ -1342,6 +1536,7 @@ pub async fn handle_callback_query(
         };
 
         draft.company = Some("Mit anderer Person".to_string());
+        draft.partners.clear();
 
         let (top_partners, prompt, keyboard) = prepare_partner_step(&db, user_id).await?;
 
@@ -1350,70 +1545,79 @@ pub async fn handle_callback_query(
             .await?;
 
         dialogue
-            .update(State::PartnerName {
+            .update(State::Partners {
                 draft,
-                suggestions: top_partners,
+                partners: top_partners,
+                selected: BTreeSet::new(),
                 last_keyboard_msg_id: Some(message_id.0),
             })
             .await?;
         return Ok(());
     }
 
-    // 10. Partner: Manual free-text entry requested
-    if data == PARTNER_MANUAL {
-        bot.answer_callback_query(q.id.clone()).await?;
+    // 10. Partners: toggle a person
+    if data.starts_with(PARTNER_TOGGLE_PREFIX) {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let draft = match current_state {
-            State::PartnerName { draft, .. } => draft,
-            _ => DraftEntry {
-                r#type: "detailed".to_string(),
-                company: Some("Mit anderer Person".to_string()),
-                ..Default::default()
-            },
+        let State::Partners {
+            draft,
+            partners,
+            mut selected,
+            last_keyboard_msg_id,
+        } = current_state
+        else {
+            return answer_inactive_selection(&bot, &q).await;
+        };
+        if reject_stale_selection(&bot, &q, data, last_keyboard_msg_id, message_id.0).await? {
+            return Ok(());
+        }
+
+        bot.answer_callback_query(q.id.clone()).await?;
+
+        let Some(idx) = parse_partner_toggle_index(data, partners.len()) else {
+            log::warn!("Partner toggle callback out of bounds: {}", data);
+            return Ok(());
         };
 
-        bot.edit_message_text(chat_id, message_id, get_partner_name_prompt_text(&[]))
-            .reply_markup(get_partner_name_keyboard(&[]))
+        if !selected.remove(&idx) {
+            selected.insert(idx);
+        }
+
+        bot.edit_message_reply_markup(chat_id, message_id)
+            .reply_markup(get_partners_keyboard(&partners, &selected))
             .await?;
 
         dialogue
-            .update(State::PartnerName {
+            .update(State::Partners {
                 draft,
-                suggestions: Vec::new(),
+                partners,
+                selected,
                 last_keyboard_msg_id: Some(message_id.0),
             })
             .await?;
         return Ok(());
     }
 
-    // 11. Partner suggestion selected
-    if data.starts_with(PARTNER_PREFIX) {
-        bot.answer_callback_query(q.id.clone()).await?;
+    // 11. Partners: selection finished, continue with the location
+    if data == PARTNERS_DONE {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (mut draft, suggestions) = match current_state {
-            State::PartnerName {
-                draft, suggestions, ..
-            } => (draft, suggestions),
-            _ => (
-                DraftEntry {
-                    r#type: "detailed".to_string(),
-                    company: Some("Mit anderer Person".to_string()),
-                    ..Default::default()
-                },
-                db.get_top_partners(user_id, TOP_SUGGESTIONS_LIMIT).await?,
-            ),
+        let State::Partners {
+            mut draft,
+            partners,
+            selected,
+            last_keyboard_msg_id,
+        } = current_state
+        else {
+            return answer_inactive_selection(&bot, &q).await;
         };
-
-        if let Some(partner_name) = resolve_suggestion_index(data, PARTNER_PREFIX, &suggestions) {
-            draft.partner_name = Some(partner_name);
-            return edit_to_location_step(
-                &bot, chat_id, message_id, &dialogue, &db, user_id, draft,
-            )
-            .await;
-        } else {
-            log::warn!("Partner suggestion callback out of bounds: {}", data);
+        if reject_stale_selection(&bot, &q, data, last_keyboard_msg_id, message_id.0).await? {
+            return Ok(());
         }
-        return Ok(());
+
+        bot.answer_callback_query(q.id.clone()).await?;
+        draft.partners = selected_partners(&partners, &selected);
+
+        return edit_to_location_step(&bot, chat_id, message_id, &dialogue, &db, user_id, draft)
+            .await;
     }
 
     // 12. Quality Rating
@@ -1463,33 +1667,16 @@ pub async fn handle_callback_query(
     // 13. Keywords: toggle a keyword selection
     if data.starts_with(KEYWORD_TOGGLE_PREFIX) {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (draft, custom_keywords, mut selected, last_keyboard_msg_id) = match current_state {
-            State::Keywords {
-                draft,
-                custom_keywords,
-                selected,
-                last_keyboard_msg_id,
-            } => (draft, custom_keywords, selected, last_keyboard_msg_id),
-            _ => {
-                bot.answer_callback_query(q.id.clone())
-                    .text(KEYWORDS_INACTIVE_ALERT)
-                    .show_alert(true)
-                    .await?;
-                return Ok(());
-            }
+        let State::Keywords {
+            draft,
+            custom_keywords,
+            mut selected,
+            last_keyboard_msg_id,
+        } = current_state
+        else {
+            return answer_inactive_selection(&bot, &q).await;
         };
-
-        if !is_current_keyboard(last_keyboard_msg_id, message_id.0) {
-            log::debug!(
-                "Ignoring keyword callback {} from stale message {} (current: {:?})",
-                data,
-                message_id.0,
-                last_keyboard_msg_id
-            );
-            bot.answer_callback_query(q.id.clone())
-                .text(KEYWORDS_STALE_MESSAGE_ALERT)
-                .show_alert(true)
-                .await?;
+        if reject_stale_selection(&bot, &q, data, last_keyboard_msg_id, message_id.0).await? {
             return Ok(());
         }
 
@@ -1523,33 +1710,16 @@ pub async fn handle_callback_query(
     // 14. Keywords: selection finished, continue with the description
     if data == KEYWORDS_DONE {
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let (mut draft, custom_keywords, selected, last_keyboard_msg_id) = match current_state {
-            State::Keywords {
-                draft,
-                custom_keywords,
-                selected,
-                last_keyboard_msg_id,
-            } => (draft, custom_keywords, selected, last_keyboard_msg_id),
-            _ => {
-                bot.answer_callback_query(q.id.clone())
-                    .text(KEYWORDS_INACTIVE_ALERT)
-                    .show_alert(true)
-                    .await?;
-                return Ok(());
-            }
+        let State::Keywords {
+            mut draft,
+            custom_keywords,
+            selected,
+            last_keyboard_msg_id,
+        } = current_state
+        else {
+            return answer_inactive_selection(&bot, &q).await;
         };
-
-        if !is_current_keyboard(last_keyboard_msg_id, message_id.0) {
-            log::debug!(
-                "Ignoring keyword callback {} from stale message {} (current: {:?})",
-                data,
-                message_id.0,
-                last_keyboard_msg_id
-            );
-            bot.answer_callback_query(q.id.clone())
-                .text(KEYWORDS_STALE_MESSAGE_ALERT)
-                .show_alert(true)
-                .await?;
+        if reject_stale_selection(&bot, &q, data, last_keyboard_msg_id, message_id.0).await? {
             return Ok(());
         }
 

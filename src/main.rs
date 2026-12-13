@@ -11,7 +11,7 @@ use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     handle_callback_query, handle_command, handle_datetime_message, handle_description_message,
     handle_keywords_message, handle_location_message, handle_my_chat_member,
-    handle_non_private_callback, handle_non_private_message, handle_partner_name_message,
+    handle_non_private_callback, handle_non_private_message, handle_partners_message,
     is_allowed_chat_type, is_callback_from_allowed_chat, Command, State,
 };
 
@@ -89,12 +89,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .endpoint(handle_datetime_message),
         )
         .branch(
-            dptree::case![State::PartnerName {
+            dptree::case![State::Partners {
                 draft,
-                suggestions,
+                partners,
+                selected,
                 last_keyboard_msg_id
             }]
-            .endpoint(handle_partner_name_message),
+            .endpoint(handle_partners_message),
         )
         .branch(
             dptree::case![State::Location {
