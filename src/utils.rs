@@ -1,6 +1,8 @@
 //! Helper utilities for date parsing, formatting, and HTML message construction.
 
-use crate::models::{DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH};
+use crate::models::{
+    DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH, PARTNER_SEPARATOR,
+};
 use chrono::NaiveDateTime;
 
 /// Parse a German datetime string such as "19.10.2026 18:30" or ISO formats into NaiveDateTime.
@@ -46,26 +48,39 @@ pub fn format_timestamp_display(raw: &str) -> String {
     trimmed.to_string()
 }
 
-/// Join selected keywords into the stored form ("A, B"). Blank items are
-/// skipped; returns `None` if nothing remains, so the column is stored as NULL.
-pub fn join_keywords(keywords: &[String]) -> Option<String> {
-    let cleaned: Vec<&str> = keywords
+/// Join trimmed, non-blank `items` with `separator`; `None` if nothing remains.
+fn join_trimmed(items: &[String], separator: &str) -> Option<String> {
+    let cleaned: Vec<&str> = items
         .iter()
-        .map(|keyword| keyword.trim())
-        .filter(|keyword| !keyword.is_empty())
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
         .collect();
 
     if cleaned.is_empty() {
         None
     } else {
-        Some(cleaned.join(KEYWORD_SEPARATOR))
+        Some(cleaned.join(separator))
     }
+}
+
+/// Join selected keywords into the stored form ("A, B"). Blank items are
+/// skipped; returns `None` if nothing remains, so the column is stored as NULL.
+pub fn join_keywords(keywords: &[String]) -> Option<String> {
+    join_trimmed(keywords, KEYWORD_SEPARATOR)
+}
+
+/// Join selected partners into the stored form of `entries.partner_name`
+/// ("Julia, Alex"). Blank items are skipped; returns `None` if nothing
+/// remains, so the column is stored as NULL.
+pub fn join_partners(partners: &[String]) -> Option<String> {
+    join_trimmed(partners, PARTNER_SEPARATOR)
 }
 
 /// Format a German HTML confirmation summary of a saved detailed entry.
 ///
 /// The keywords line is shown only if the keyword step was completed
-/// (`draft.keywords` is `Some`), as "Keine" if nothing was selected.
+/// (`draft.keywords` is `Some`), as "Keine" if nothing was selected. With
+/// several partners the company line reads "Mit anderen Personen (A, B)".
 pub fn format_detailed_summary(draft: &DraftEntry) -> String {
     let ts = draft.timestamp.as_deref().unwrap_or("");
     let formatted_ts = format_timestamp_display(ts);
@@ -82,13 +97,25 @@ pub fn format_detailed_summary(draft: &DraftEntry) -> String {
     match draft.company.as_deref() {
         Some("Alleine") => lines.push("👥 <b>Begleitung:</b> Alleine".to_string()),
         Some("Mit anderer Person") => {
-            if let Some(partner) = &draft.partner_name {
-                lines.push(format!(
-                    "👥 <b>Begleitung:</b> Mit anderer Person ({})",
-                    html_escape::encode_text(partner)
-                ));
-            } else {
-                lines.push("👥 <b>Begleitung:</b> Mit anderer Person".to_string());
+            let partner_count = draft
+                .partners
+                .iter()
+                .filter(|partner| !partner.trim().is_empty())
+                .count();
+            match join_partners(&draft.partners) {
+                Some(joined) => {
+                    let label = if partner_count > 1 {
+                        "Mit anderen Personen"
+                    } else {
+                        "Mit anderer Person"
+                    };
+                    lines.push(format!(
+                        "👥 <b>Begleitung:</b> {} ({})",
+                        label,
+                        html_escape::encode_text(&joined)
+                    ));
+                }
+                None => lines.push("👥 <b>Begleitung:</b> Mit anderer Person".to_string()),
             }
         }
         _ => lines.push("👥 <b>Begleitung:</b> <i>Keine Angabe</i>".to_string()),

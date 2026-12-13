@@ -2,8 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Maximum allowed length for partner name input.
+/// Maximum allowed length (in characters) of a single partner name.
 pub const MAX_PARTNER_NAME_LENGTH: usize = 100;
+
+/// Maximum number of persons shown in the partner selection step: the user's
+/// most frequent partners, then the names typed in during the step.
+pub const MAX_SHOWN_PARTNERS: usize = 10;
+
+/// Separator used to store multiple selected partners in `entries.partner_name`.
+pub const PARTNER_SEPARATOR: &str = ", ";
 
 /// Maximum allowed length for location input.
 pub const MAX_LOCATION_LENGTH: usize = 100;
@@ -38,7 +45,7 @@ pub struct Entry {
     pub r#type: String, // "simple" or "detailed"
     pub timestamp: String,
     pub company: Option<String>,
-    pub partner_name: Option<String>,
+    pub partner_name: Option<String>, // joined with PARTNER_SEPARATOR, NULL if none
     pub location: Option<String>,
     pub quality: Option<i64>,
     pub keywords: Option<String>, // joined with KEYWORD_SEPARATOR, NULL if none selected
@@ -53,7 +60,8 @@ pub struct NewEntry<'a> {
     pub entry_type: &'a str,
     pub timestamp: &'a str,
     pub company: Option<&'a str>,
-    pub partner_name: Option<&'a str>,
+    /// Selected partners; stored joined with `PARTNER_SEPARATOR`, or NULL if empty.
+    pub partners: &'a [String],
     pub location: Option<&'a str>,
     pub quality: Option<i64>,
     /// Selected keywords; stored joined with `KEYWORD_SEPARATOR`, or NULL if empty.
@@ -69,7 +77,9 @@ pub struct DraftEntry {
     pub r#type: String,
     pub timestamp: Option<String>,
     pub company: Option<String>,
-    pub partner_name: Option<String>,
+    /// Selected partners, in button order; empty if none were selected.
+    #[serde(default)]
+    pub partners: Vec<String>,
     pub location: Option<String>,
     pub quality: Option<i64>,
     /// Keyword step result: `None` if the step was never completed (skipped,

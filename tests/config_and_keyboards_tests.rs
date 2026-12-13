@@ -1,11 +1,11 @@
 use orgasmus_tracker::config::{
     get_commit_sha, parse_keywords, resolve_commit_sha, Config, ConfigError,
 };
-use orgasmus_tracker::handlers::{get_location_prompt_text, get_partner_name_prompt_text};
+use orgasmus_tracker::handlers::{get_location_prompt_text, get_partners_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
     Entry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH, MAX_KEYWORD_LENGTH,
-    MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
+    MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS, MAX_SHOWN_PARTNERS,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -155,8 +155,9 @@ fn test_prompt_texts() {
         "📍 Wo fand es statt? Bitte gib den Ort als Text ein (oder klicke auf Fertigstellen):"
     );
     assert_eq!(
-        get_partner_name_prompt_text(&empty),
-        "💬 Bitte gib den Namen der Person als Text ein:"
+        get_partners_prompt_text(&empty),
+        "👥 Mit wem? Schick den Namen als Nachricht (mehrere mit Komma getrennt). \
+        Tippe dann auf Weiter:"
     );
 
     let populated = vec!["Home".to_string()];
@@ -165,8 +166,9 @@ fn test_prompt_texts() {
         "📍 Wo fand es statt? Wähle einen Button oder gib den Ort als Text ein:"
     );
     assert_eq!(
-        get_partner_name_prompt_text(&populated),
-        "👥 Mit welcher Person? Wähle einen Vorschlag oder gib einen neuen Namen als Text ein:"
+        get_partners_prompt_text(&populated),
+        "👥 Mit wem? Wähle beliebig viele Personen aus oder schick einen neuen Namen \
+        als Nachricht. Tippe dann auf Weiter:"
     );
 }
 
@@ -243,57 +245,6 @@ fn test_keyboards_structure() {
     assert_eq!(capped_loc_kb.inline_keyboard.len(), 4); // 2 item rows + 1 manual row + 1 action row
     assert_eq!(capped_loc_kb.inline_keyboard[0].len(), 2);
     assert_eq!(capped_loc_kb.inline_keyboard[1].len(), 2);
-
-    // Partner keyboard - 0 items (empty)
-    let partner_kb_empty = get_partner_name_keyboard(&[]);
-    assert_eq!(partner_kb_empty.inline_keyboard.len(), 1);
-    assert_eq!(partner_kb_empty.inline_keyboard[0].len(), 2);
-    assert_eq!(
-        partner_kb_empty.inline_keyboard[0][0].text,
-        "✅ Fertigstellen"
-    );
-    assert_eq!(partner_kb_empty.inline_keyboard[0][1].text, "❌ Abbruch");
-
-    // Partner keyboard - 1..=4 items (plus manual entry + finish/cancel)
-    for count in 1..=4usize {
-        let items: Vec<String> = (0..count).map(|i| format!("Person {}", i + 1)).collect();
-        let kb = get_partner_name_keyboard(&items);
-        let expected_item_rows = count.div_ceil(2);
-        assert_eq!(kb.inline_keyboard.len(), expected_item_rows + 2);
-
-        let mut flat_buttons = Vec::new();
-        for row in &kb.inline_keyboard[..expected_item_rows] {
-            flat_buttons.extend(row.iter());
-        }
-        assert_eq!(flat_buttons.len(), count);
-        for (i, btn) in flat_buttons.iter().enumerate() {
-            assert_eq!(btn.text, items[i]);
-            assert_eq!(
-                btn.kind,
-                InlineKeyboardButtonKind::CallbackData(format!("{}{}", PARTNER_PREFIX, i))
-            );
-        }
-
-        let manual_row = &kb.inline_keyboard[expected_item_rows];
-        assert_eq!(manual_row.len(), 1);
-        assert_eq!(manual_row[0].text, "✏️ Neue Person eingeben");
-        assert_eq!(
-            manual_row[0].kind,
-            InlineKeyboardButtonKind::CallbackData(PARTNER_MANUAL.to_string())
-        );
-
-        let action_row = &kb.inline_keyboard[expected_item_rows + 1];
-        assert_eq!(action_row.len(), 2);
-        assert_eq!(action_row[0].text, "✅ Fertigstellen");
-        assert_eq!(action_row[1].text, "❌ Abbruch");
-    }
-
-    // Partner keyboard caps at 4 suggestions even if >4 items are passed
-    let five_partners: Vec<String> = (1..=5).map(|i| format!("Partner {}", i)).collect();
-    let capped_partner_kb = get_partner_name_keyboard(&five_partners);
-    assert_eq!(capped_partner_kb.inline_keyboard.len(), 4); // 2 item rows + 1 manual row + 1 action row
-    assert_eq!(capped_partner_kb.inline_keyboard[0].len(), 2);
-    assert_eq!(capped_partner_kb.inline_keyboard[1].len(), 2);
 
     // Quality keyboard (10 items in 2 rows + actions row)
     let quality_kb = get_quality_keyboard();
@@ -823,4 +774,87 @@ fn test_keywords_keyboard_mixed_layout_keeps_order_indices_and_labels() {
 
     // Index 16 is not shown, so only 4 selections are counted
     assert_eq!(kb.inline_keyboard[12][0].text, "➡️ Weiter (4)");
+}
+
+#[test]
+fn test_partners_keyboard_multi_select_layout() {
+    // No persons yet: only "Weiter" and finish/cancel
+    let empty = get_partners_keyboard(&[], &BTreeSet::new());
+    assert_eq!(empty.inline_keyboard.len(), 2);
+    assert_eq!(empty.inline_keyboard[0].len(), 1);
+    assert_eq!(empty.inline_keyboard[0][0].text, "➡️ Weiter");
+    assert_eq!(
+        empty.inline_keyboard[0][0].kind,
+        InlineKeyboardButtonKind::CallbackData(PARTNERS_DONE.to_string())
+    );
+    assert_eq!(empty.inline_keyboard[1][0].text, "✅ Fertigstellen");
+    assert_eq!(empty.inline_keyboard[1][1].text, "❌ Abbruch");
+
+    // Same layout as the keyword keyboard: short names two per row, long
+    // names (more than KEYWORD_SHORT_LABEL_LENGTH characters) on their own row
+    let partners: Vec<String> = ["Julia", "Alex", "Maximilian Mustermann", "Sam"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let selected = BTreeSet::from([0, 2]);
+    let kb = get_partners_keyboard(&partners, &selected);
+
+    let rows: Vec<Vec<(String, InlineKeyboardButtonKind)>> = kb
+        .inline_keyboard
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|btn| (btn.text.clone(), btn.kind.clone()))
+                .collect()
+        })
+        .collect();
+    let toggle = |idx: usize| {
+        InlineKeyboardButtonKind::CallbackData(format!("{}{}", PARTNER_TOGGLE_PREFIX, idx))
+    };
+    assert_eq!(
+        rows[0],
+        vec![
+            ("☑️ Julia".to_string(), toggle(0)),
+            ("⬜ Alex".to_string(), toggle(1)),
+        ]
+    );
+    assert_eq!(
+        rows[1],
+        vec![("☑️ Maximilian Mustermann".to_string(), toggle(2))]
+    );
+    assert_eq!(rows[2], vec![("⬜ Sam".to_string(), toggle(3))]);
+    assert_eq!(
+        rows[3],
+        vec![(
+            "➡️ Weiter (2)".to_string(),
+            InlineKeyboardButtonKind::CallbackData(PARTNERS_DONE.to_string())
+        )]
+    );
+    assert_eq!(rows.len(), 5);
+
+    // Capped at MAX_SHOWN_PARTNERS buttons
+    let many: Vec<String> = (1..=MAX_SHOWN_PARTNERS + 3)
+        .map(|i| format!("P{}", i))
+        .collect();
+    let capped = get_partners_keyboard(&many, &BTreeSet::from([MAX_SHOWN_PARTNERS + 1]));
+    let toggles = capped
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .filter(|btn| {
+            matches!(&btn.kind, InlineKeyboardButtonKind::CallbackData(data)
+                if data.starts_with(PARTNER_TOGGLE_PREFIX))
+        })
+        .count();
+    assert_eq!(toggles, MAX_SHOWN_PARTNERS);
+    // A selected index beyond the shown persons is not counted
+    assert!(capped
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|btn| btn.text == "➡️ Weiter"));
+
+    // Partner and keyword callbacks never collide
+    assert!(!PARTNER_TOGGLE_PREFIX.starts_with(KEYWORD_TOGGLE_PREFIX));
+    assert_ne!(PARTNERS_DONE, KEYWORDS_DONE);
 }

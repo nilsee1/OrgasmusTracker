@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::models::{
     Entry, KeywordStatItem, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution,
-    BEST_KEYWORD_MIN_COUNT, KEYWORD_SEPARATOR, TOP_KEYWORDS_STATS_LIMIT,
+    BEST_KEYWORD_MIN_COUNT, KEYWORD_SEPARATOR, PARTNER_SEPARATOR, TOP_KEYWORDS_STATS_LIMIT,
 };
 
 /// Round to one decimal place, as shown in the statistics.
@@ -32,41 +32,28 @@ pub enum DbError {
     Io(#[from] std::io::Error),
 }
 
-/// Keywords as stored in `entry_keywords`, in selection order: trimmed, blank
-/// items dropped and exact duplicates removed (the first occurrence wins).
-fn normalize_entry_keywords<'a>(keywords: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+/// Keywords or partners as stored in `entry_keywords` / `entry_partners`, in
+/// selection order: trimmed, blank items dropped and exact duplicates removed
+/// (the first occurrence wins).
+fn normalize_entry_items<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut result: Vec<&str> = Vec::new();
-    for keyword in keywords
-        .into_iter()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-    {
-        if !result.contains(&keyword) {
-            result.push(keyword);
+    for item in items.into_iter().map(str::trim).filter(|i| !i.is_empty()) {
+        if !result.contains(&item) {
+            result.push(item);
         }
     }
     result
 }
 
-enum TopField {
-    Location,
-    PartnerName,
-}
-
-impl TopField {
-    fn column_name(&self) -> &'static str {
-        match self {
-            Self::Location => "location",
-            Self::PartnerName => "partner_name",
-        }
-    }
-
-    fn extra_filter(&self) -> &'static str {
-        match self {
-            Self::Location => "",
-            Self::PartnerName => " AND (company IS NULL OR company != 'Alleine')",
-        }
-    }
+/// Keep the first `limit` names of `names` (already ranked), dropping names
+/// that only differ in case from an earlier one.
+fn dedupe_ranked_names(names: Vec<String>, limit: usize) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    names
+        .into_iter()
+        .filter(|name| seen.insert(name.trim().to_lowercase()))
+        .take(limit)
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -233,7 +220,23 @@ impl Database {
         .execute(&self.pool)
         .await?;
 
+        // Normalised partner storage (one row per entry and person) for the
+        // partner suggestions and statistics
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS entry_partners (
+                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                name     TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (entry_id, name)
+            );
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         self.backfill_entry_keywords().await?;
+        self.backfill_entry_partners().await?;
 
         Ok(())
     }
@@ -265,7 +268,7 @@ impl Database {
         for row in &rows {
             let entry_id: i64 = row.try_get("id")?;
             let raw: String = row.try_get("keywords")?;
-            let keywords = normalize_entry_keywords(raw.split(KEYWORD_SEPARATOR));
+            let keywords = normalize_entry_items(raw.split(KEYWORD_SEPARATOR));
 
             for (position, keyword) in keywords.iter().enumerate() {
                 sqlx::query(
@@ -290,6 +293,36 @@ impl Database {
         Ok(())
     }
 
+    /// Fill `entry_partners` from `entries.partner_name` for entries that have
+    /// a partner name but no partner rows yet (entries saved before v1.4.0, or
+    /// while running an older version after a rollback).
+    ///
+    /// Those versions stored exactly one person per entry, so the trimmed name
+    /// becomes one row, even if it contains a comma. Idempotent: entries that
+    /// already have rows are skipped.
+    async fn backfill_entry_partners(&self) -> Result<(), DbError> {
+        let result = sqlx::query(
+            r#"
+            INSERT OR IGNORE INTO entry_partners (entry_id, name, position)
+            SELECT e.id, TRIM(e.partner_name), 0
+            FROM entries e
+            WHERE e.partner_name IS NOT NULL
+              AND TRIM(e.partner_name) != ''
+              AND NOT EXISTS (SELECT 1 FROM entry_partners p WHERE p.entry_id = e.id);
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() > 0 {
+            log::info!(
+                "Partner-Tabelle für {} bestehende Einträge befüllt.",
+                result.rows_affected()
+            );
+        }
+        Ok(())
+    }
+
     /// Insert a new orgasm tracking entry and return its generated ID.
     ///
     /// Keywords are written twice, in one transaction:
@@ -298,6 +331,11 @@ impl Database {
     ///   rollback to v1.2.0 (which only knows this column) safe;
     /// - as one `entry_keywords` row per keyword (`position` = order in the
     ///   selection), which is used for the keyword statistics.
+    ///
+    /// Partners are written the same way: joined with `PARTNER_SEPARATOR`
+    /// into `entries.partner_name` (NULL if none; source for `/liste` and the
+    /// CSV export) and as one `entry_partners` row per person (partner
+    /// suggestions and statistics).
     pub async fn add_entry(&self, entry: NewEntry<'_>) -> Result<i64, DbError> {
         if entry.entry_type != "simple" && entry.entry_type != "detailed" {
             return Err(DbError::InvalidType(entry.entry_type.to_string()));
@@ -319,7 +357,9 @@ impl Database {
         };
 
         let keywords = crate::utils::join_keywords(entry.keywords);
-        let keyword_rows = normalize_entry_keywords(entry.keywords.iter().map(String::as_str));
+        let keyword_rows = normalize_entry_items(entry.keywords.iter().map(String::as_str));
+        let partner_rows = normalize_entry_items(entry.partners.iter().map(String::as_str));
+        let partner_name = (!partner_rows.is_empty()).then(|| partner_rows.join(PARTNER_SEPARATOR));
 
         let mut tx = self.pool.begin().await?;
 
@@ -333,7 +373,7 @@ impl Database {
         .bind(entry.entry_type)
         .bind(entry.timestamp)
         .bind(entry.company)
-        .bind(entry.partner_name)
+        .bind(partner_name)
         .bind(entry.location)
         .bind(entry.quality)
         .bind(keywords)
@@ -352,6 +392,20 @@ impl Database {
             )
             .bind(entry_id)
             .bind(*keyword)
+            .bind(position as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for (position, name) in partner_rows.iter().enumerate() {
+            sqlx::query(
+                r#"
+                INSERT INTO entry_partners (entry_id, name, position)
+                VALUES (?, ?, ?);
+                "#,
+            )
+            .bind(entry_id)
+            .bind(*name)
             .bind(position as i64)
             .execute(&mut *tx)
             .await?;
@@ -403,21 +457,22 @@ impl Database {
 
     /// Delete a single entry by its ID and user ID. Returns true if deleted.
     ///
-    /// The entry's `entry_keywords` rows are deleted explicitly in the same
-    /// transaction instead of relying on the foreign key cascade alone.
+    /// The entry's `entry_keywords` and `entry_partners` rows are deleted
+    /// explicitly in the same transaction instead of relying on the foreign key
+    /// cascade alone.
     pub async fn delete_entry(&self, entry_id: i64, user_id: i64) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
 
-        sqlx::query(
-            r#"
-            DELETE FROM entry_keywords
-            WHERE entry_id IN (SELECT id FROM entries WHERE id = ? AND user_id = ?);
-            "#,
-        )
-        .bind(entry_id)
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
+        for table in ["entry_keywords", "entry_partners"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} \
+                 WHERE entry_id IN (SELECT id FROM entries WHERE id = ? AND user_id = ?);"
+            ))
+            .bind(entry_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         let result = sqlx::query(
             r#"
@@ -437,19 +492,15 @@ impl Database {
     /// Delete multiple entries belonging to user_id in a single transaction.
     /// Returns count of deleted entries.
     ///
-    /// The entries' `entry_keywords` rows are deleted explicitly in the same
-    /// transaction instead of relying on the foreign key cascade alone.
+    /// The entries' `entry_keywords` and `entry_partners` rows are deleted
+    /// explicitly in the same transaction instead of relying on the foreign
+    /// key cascade alone.
     pub async fn delete_entries(&self, entry_ids: &[i64], user_id: i64) -> Result<u64, DbError> {
         if entry_ids.is_empty() {
             return Ok(0);
         }
 
         let placeholders = entry_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-        let keywords_query_str = format!(
-            "DELETE FROM entry_keywords WHERE entry_id IN \
-             (SELECT id FROM entries WHERE user_id = ? AND id IN ({}));",
-            placeholders
-        );
         let entries_query_str = format!(
             "DELETE FROM entries WHERE user_id = ? AND id IN ({});",
             placeholders
@@ -457,11 +508,17 @@ impl Database {
 
         let mut tx = self.pool.begin().await?;
 
-        let mut keywords_query = sqlx::query(&keywords_query_str).bind(user_id);
-        for id in entry_ids {
-            keywords_query = keywords_query.bind(id);
+        for table in ["entry_keywords", "entry_partners"] {
+            let rows_query_str = format!(
+                "DELETE FROM {table} WHERE entry_id IN \
+                 (SELECT id FROM entries WHERE user_id = ? AND id IN ({placeholders}));"
+            );
+            let mut rows_query = sqlx::query(&rows_query_str).bind(user_id);
+            for id in entry_ids {
+                rows_query = rows_query.bind(id);
+            }
+            rows_query.execute(&mut *tx).await?;
         }
-        keywords_query.execute(&mut *tx).await?;
 
         let mut entries_query = sqlx::query(&entries_query_str).bind(user_id);
         for id in entry_ids {
@@ -490,9 +547,9 @@ impl Database {
         Ok(entries)
     }
 
-    async fn get_top_field_values(
+    /// Retrieve the most frequently used distinct locations for a specific user.
+    pub async fn get_top_locations(
         &self,
-        field: TopField,
         user_id: i64,
         limit: i64,
     ) -> Result<Vec<String>, DbError> {
@@ -500,24 +557,20 @@ impl Database {
             return Ok(Vec::new());
         }
 
-        let col = field.column_name();
-        let extra_filter = field.extra_filter();
-        let sql = format!(
+        let rows = sqlx::query(
             r#"
-            SELECT TRIM({col}) AS name
+            SELECT TRIM(location) AS name
             FROM entries
-            WHERE user_id = ?{extra_filter} AND {col} IS NOT NULL AND TRIM({col}) != ''
-            GROUP BY TRIM({col})
-            ORDER BY COUNT(*) DESC, MAX(timestamp) DESC, MAX(id) DESC, TRIM({col}) ASC
+            WHERE user_id = ? AND location IS NOT NULL AND TRIM(location) != ''
+            GROUP BY TRIM(location)
+            ORDER BY COUNT(*) DESC, MAX(timestamp) DESC, MAX(id) DESC, TRIM(location) ASC
             LIMIT ?;
-            "#
-        );
-
-        let rows = sqlx::query(&sql)
-            .bind(user_id)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?;
+            "#,
+        )
+        .bind(user_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
 
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
@@ -526,20 +579,46 @@ impl Database {
         Ok(results)
     }
 
-    /// Retrieve the most frequently used distinct locations for a specific user.
-    pub async fn get_top_locations(
+    /// Retrieve the partners of `user_id` for the partner selection: every
+    /// person counts once per entry, also when an entry has several persons.
+    ///
+    /// Only `entry_partners` rows of entries with `entries.user_id = user_id`
+    /// are read (the table has no user column; the owner is always taken from
+    /// the joined entry), and entries marked as "Alleine" are ignored.
+    ///
+    /// Ordered by use: most used first, then most recently used, then by name.
+    /// Names that only differ in case from a higher ranked name are left out.
+    /// At most `limit` names are returned.
+    pub async fn get_top_partners(
         &self,
         user_id: i64,
-        limit: i64,
+        limit: usize,
     ) -> Result<Vec<String>, DbError> {
-        self.get_top_field_values(TopField::Location, user_id, limit)
-            .await
-    }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
 
-    /// Retrieve the most frequently logged distinct partner names for a specific user.
-    pub async fn get_top_partners(&self, user_id: i64, limit: i64) -> Result<Vec<String>, DbError> {
-        self.get_top_field_values(TopField::PartnerName, user_id, limit)
-            .await
+        let rows = sqlx::query(
+            r#"
+            SELECT p.name AS name
+            FROM entry_partners p
+            JOIN entries e ON e.id = p.entry_id
+            WHERE e.user_id = ?
+              AND (e.company IS NULL OR e.company != 'Alleine')
+              AND TRIM(p.name) != ''
+            GROUP BY p.name
+            ORDER BY COUNT(*) DESC, MAX(e.timestamp) DESC, MAX(e.id) DESC, p.name ASC;
+            "#,
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let names = rows
+            .iter()
+            .map(|row| row.try_get("name"))
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(dedupe_ranked_names(names, limit))
     }
 
     /// Retrieve the custom keywords of `user_id` for the keyword selection:
@@ -579,21 +658,18 @@ impl Database {
         .fetch_all(&self.pool)
         .await?;
 
-        let mut seen: HashSet<String> = default_keywords
+        let defaults: HashSet<String> = default_keywords
             .iter()
             .map(|keyword| keyword.trim().to_lowercase())
             .collect();
-        let mut results = Vec::new();
+        let mut names = Vec::new();
         for row in rows {
             let name: String = row.try_get("name")?;
-            if seen.insert(name.trim().to_lowercase()) {
-                results.push(name);
-                if results.len() == limit {
-                    break;
-                }
+            if !defaults.contains(&name.trim().to_lowercase()) {
+                names.push(name);
             }
         }
-        Ok(results)
+        Ok(dedupe_ranked_names(names, limit))
     }
 
     /// Retrieve aggregated statistics for user_id based on configured timezone.
@@ -695,16 +771,19 @@ impl Database {
             });
         }
 
+        // Every person of an entry counts, so an entry with several persons
+        // adds one to each of them
         let partner_rows = sqlx::query(
             r#"
             SELECT
-                TRIM(partner_name) AS name,
+                p.name AS name,
                 CAST(COUNT(*) AS INTEGER) AS cnt,
-                AVG(quality) AS avg_q
-            FROM entries
-            WHERE user_id = ? AND company = 'Mit anderer Person' AND partner_name IS NOT NULL AND TRIM(partner_name) != ''
-            GROUP BY TRIM(partner_name)
-            ORDER BY cnt DESC, avg_q DESC, TRIM(partner_name) ASC
+                AVG(e.quality) AS avg_q
+            FROM entry_partners p
+            JOIN entries e ON e.id = p.entry_id
+            WHERE e.user_id = ? AND e.company = 'Mit anderer Person' AND TRIM(p.name) != ''
+            GROUP BY p.name
+            ORDER BY cnt DESC, avg_q DESC, p.name ASC
             LIMIT 3;
             "#,
         )
