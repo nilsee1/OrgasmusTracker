@@ -28,6 +28,9 @@ pub enum DbError {
     #[error("Ungültige Qualität: {0}. Erlaubt sind Werte von 1 bis 10.")]
     InvalidQuality(i64),
 
+    #[error("Ungültiger Nutzerstatus in der Datenbank: '{0}'")]
+    InvalidStatus(String),
+
     #[error("I/O-Fehler beim Erstellen des Datenbankverzeichnisses: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -237,6 +240,7 @@ impl Database {
 
         self.backfill_entry_keywords().await?;
         self.backfill_entry_partners().await?;
+        self.init_users_table().await?;
 
         Ok(())
     }

@@ -4,7 +4,7 @@ Ein privater Telegram-Bot in **Rust** zur Erfassung und Auswertung persönlicher
 
 Technische Basis: **teloxide 0.17** (Telegram-Framework mit Dialog-Zustandsmaschine), **Tokio** (asynchrone Laufzeit), **SQLx** (SQLite mit WAL-Modus und Foreign Keys), **Docker** (Multi-Stage-Build, Non-Root-Container) und eine **GitHub-Actions**-Pipeline, die Tests ausführt und das Image in der **GitHub Container Registry** (`ghcr.io`) veröffentlicht.
 
-Aktuelle Version: **1.4.0** (siehe [Versionshistorie](#-versionshistorie)).
+Aktuelle Version: **1.5.0** (siehe [Versionshistorie](#-versionshistorie)).
 
 ---
 
@@ -21,6 +21,8 @@ Aktuelle Version: **1.4.0** (siehe [Versionshistorie](#-versionshistorie)).
   - [Statistiken (`/statistik`)](#statistiken-statistik)
   - [CSV-Export (`/export`)](#csv-export-export)
   - [Verhalten in Gruppen und bei fremden Nutzern](#verhalten-in-gruppen-und-bei-fremden-nutzern)
+  - [Freischaltung neuer Nutzer](#freischaltung-neuer-nutzer)
+  - [Adminbereich (`/admin`)](#adminbereich-admin)
 - [🔒 Datenschutz und Sicherheit](#-datenschutz-und-sicherheit)
 - [🚀 Einrichtung](#-einrichtung)
   - [1. Bot bei Telegram anlegen](#1-bot-bei-telegram-anlegen)
@@ -52,7 +54,9 @@ Aktuelle Version: **1.4.0** (siehe [Versionshistorie](#-versionshistorie)).
 - **📜 Verlauf mit Löschfunktion:** die letzten 10 Einträge, mit Mehrfachauswahl und Sicherheitsabfrage zum Löschen.
 - **📈 Statistiken:** Zeiträume, Begleitung, Ø Qualität, Serien und Pausen, Wochentage und Tageszeiten, Top Orte, Top Partner, Top Stichworte.
 - **📄 CSV-Export:** alle eigenen Einträge als Excel-taugliche CSV-Datei direkt im Chat.
-- **🔒 Privat:** Zugriff nur für freigeschaltete Telegram-User-IDs, Betrieb nur in privaten Chats, Daten in der eigenen SQLite-Datei, jeder Nutzer sieht nur seine eigenen Daten.
+- **👥 Mehrere Nutzer:** Neue Nutzer fragen direkt im Bot eine Freischaltung an; ein Admin nimmt sie per Button an oder lehnt sie ab. Keine User-IDs mehr in der `.env` pflegen.
+- **🛠️ Adminbereich (`/admin`):** Nutzerliste mit Name, Username, Anzahl der Einträge und letztem Eintrag; Anfragen bearbeiten; Nutzer pausieren (nur noch lesen) und wieder aktivieren; alle Daten eines Nutzers nach doppelter Bestätigung löschen.
+- **🔒 Privat:** Betrieb nur in privaten Chats, Daten in der eigenen SQLite-Datei, jeder Nutzer sieht nur seine eigenen Daten. Auch Admins sehen keine Einträge anderer Nutzer.
 - **🐳 Einfacher Betrieb:** fertiges Docker-Image, `docker-compose.yml`, automatische Datenbank-Migrationen beim Start.
 
 ---
@@ -72,6 +76,7 @@ Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert
 | `/export` | – | Schickt alle eigenen Einträge als CSV-Datei. |
 | `/hilfe` | `/help` | Zeigt die Hilfe mit allen Befehlen und Schritten. |
 | `/abbrechen` | `/cancel` | Bricht den laufenden Dialog ab („❌ Vorgang abgebrochen.“). |
+| `/admin` | – | Nur für Admins: öffnet den [Adminbereich](#adminbereich-admin). Erscheint nur im Telegram-Menü der Admins. |
 
 Jeder Befehl entfernt die Buttons der vorherigen Bot-Nachricht, damit keine veralteten Buttons stehen bleiben. Außerhalb eines Dialogs reagiert der Bot nur auf Befehle.
 
@@ -310,13 +315,65 @@ ID;Typ;Datum_Uhrzeit;Begleitung;Partner;Ort;Qualitaet;Stichworte;Notiz;Erstellt_
 ### Verhalten in Gruppen und bei fremden Nutzern
 
 - **Nur private Chats:** Damit Einträge, Statistiken und Exporte nie in einer Gruppe landen, arbeitet der Bot ausschließlich im privaten Chat. In Gruppen beantwortet er Befehle an sich nur mit „ℹ️ Dieser Bot funktioniert nicht in Gruppen. Bitte schreib mir in einem privaten Chat.“ und ignoriert alles andere. Den gleichen Hinweis schickt er einmal, wenn er zu einer Gruppe hinzugefügt wird. Befehle an andere Bots (`/start@AndererBot`) bleiben unbeantwortet. Diese Prüfung gilt für alle Nutzer, auch für freigeschaltete.
-- **Nicht freigeschaltete Nutzer** bekommen im privaten Chat „⛔ Zugriff verweigert“ mit ihrer Telegram-ID angezeigt; Buttons antworten mit einem entsprechenden Hinweis. Sie können keine Daten sehen oder anlegen.
+- **Nicht freigeschaltete Nutzer** können keine Daten sehen oder anlegen. Sie bekommen auf jede Nachricht nur den Hinweis zur Freischaltung, siehe [unten](#freischaltung-neuer-nutzer).
+
+### Freischaltung neuer Nutzer
+
+Wer `ALLOWED_USER_IDS` in der `.env` steht, ist **Admin** und hat immer vollen Zugriff. Alle anderen werden direkt im Bot freigeschaltet:
+
+1. Ein unbekannter Nutzer schreibt dem Bot (egal was). Er bekommt „🔒 Dieser Bot ist privat.“ mit seiner Telegram-ID und dem Button **📨 Freischaltung anfragen**. Bis dahin wird nichts über ihn gespeichert.
+2. Nach dem Tippen auf den Button bekommt **jeder Admin** eine Nachricht mit Telegram-Name und Username des Nutzers und den Buttons **✅ Annehmen** und **❌ Ablehnen**. Der Nutzer sieht „📨 Anfrage gesendet!“. Weitere Nachrichten von ihm werden mit „⏳ Deine Anfrage wartet noch.“ beantwortet; eine zweite Anfrage gibt es nicht.
+3. **Annehmen:** Der Nutzer bekommt „✅ Du wurdest freigeschaltet!“ mit der Befehlsübersicht und kann ab sofort alles, was ein normaler Nutzer kann: eigene Einträge erfassen, ansehen, löschen, Statistiken und Export.
+4. **Ablehnen:** Der Nutzer bekommt „⛔ Deine Anfrage auf Freischaltung wurde abgelehnt.“ und kann **keine neue Anfrage** stellen; auch alte Buttons bewirken nichts. Ein Admin kann ihn später im Adminbereich trotzdem noch freischalten.
+
+Haben zwei Admins dieselbe Anfrage offen, gilt die erste Entscheidung; der zweite Admin bekommt den Hinweis „ℹ️ Nicht möglich: Der Status ist inzwischen …“.
+
+> 💡 Admins bekommen Benachrichtigungen nur, wenn sie dem Bot schon einmal geschrieben haben (Telegram erlaubt Bots keine Nachricht an Nutzer, die den Chat nie gestartet haben). Also nach dem ersten Start einmal `/start` an den eigenen Bot schicken.
+
+### Adminbereich (`/admin`)
+
+`/admin` öffnet ein Menü mit Inline-Buttons; alles weitere passiert durch Antippen in derselben Nachricht.
+
+```text
+🛠️ Adminbereich
+
+✅ Aktive Nutzer: 3
+⏸️ Pausiert: 1
+⏳ Offene Anfragen: 1
+⛔ Abgelehnt: 0
+
+[👥 Nutzerliste] [📨 Offene Anfragen (1)] [❌ Schließen]
+```
+
+- **👥 Nutzerliste:** alle aktiven, pausierten und abgelehnten Nutzer (Admins mit 👑), alphabetisch, 8 pro Seite (◀️/▶️ zum Blättern). Je Nutzer: **Telegram-Name, Username, Status, Anzahl der Einträge und Zeitpunkt des letzten Eintrags.** Mehr sieht ein Admin von anderen Nutzern nicht: keine Orte, Personen, Stichworte, Qualität, Notizen oder Statistiken.
+- **📨 Offene Anfragen:** die noch nicht entschiedenen Anfragen.
+- Ein Tipp auf einen Nutzer öffnet seine **Detailansicht** mit den passenden Aktionen:
+
+| Status | Aktionen |
+| :--- | :--- |
+| ⏳ Anfrage offen | ✅ Annehmen, ❌ Ablehnen, 🗑️ Alle Daten löschen |
+| ✅ Aktiv | ⏸️ Deaktivieren (pausieren), 🗑️ Alle Daten löschen |
+| ⏸️ Pausiert | ▶️ Wieder aktivieren, 🗑️ Alle Daten löschen |
+| ⛔ Abgelehnt | ✅ Doch freischalten, 🗑️ Alle Daten löschen |
+| 👑 Admin | keine (Admins werden nur über die `.env` verwaltet) |
+
+**Deaktivieren (Pausemodus):** Es werden **keine Daten gelöscht**. Der Nutzer kann mit `/liste`, `/statistik` und `/export` weiterhin auf seine Daten zugreifen, aber keine neuen Einträge speichern und auch keine löschen (`/liste` zeigt dann keinen Lösch-Button). `/orgasmus` und alle Eintrags-Buttons antworten mit „⏸️ Dein Profil ist pausiert.“; ein gerade laufender Eintrag wird verworfen. **▶️ Wieder aktivieren** hebt das auf. Der Nutzer wird jeweils per Nachricht informiert.
+
+**Alle Daten löschen** braucht zwei Bestätigungen:
+
+1. **🗑️ Alle Daten löschen** → *Schritt 1 von 2* nennt den Nutzer und die Zahl der Einträge: **⚠️ Ja, weiter zu Schritt 2** oder **❌ Nein, abbrechen**.
+2. *Schritt 2 von 2* („Letzte Bestätigung“): **❌ Nein, nichts löschen** steht jetzt oben, **🗑️ Ja, endgültig alles löschen** unten. Die Buttons sind gegenüber Schritt 1 vertauscht, damit ein versehentlicher Doppel-Tipp nichts löscht.
+
+Gelöscht werden in einer Transaktion alle Einträge des Nutzers (mit Stichworten und Personen) und sein Profil. Er verliert damit den Zugang, wird per Nachricht informiert und könnte danach eine neue Anfrage stellen. Daten anderer Nutzer bleiben unberührt.
+
+Sicherheitsdetails: Jede Admin-Aktion prüft serverseitig erneut, ob der Tippende Admin ist und ob der aktuelle Status des Nutzers die Aktion erlaubt. Der endgültige Lösch-Button funktioniert nur in genau der Nachricht, in der Schritt 2 gerade angezeigt wird, und nur für den dort genannten Nutzer; nach jedem anderen Admin-Button oder `/admin` ist er wirkungslos („⚠️ Diese Löschbestätigung ist nicht mehr aktiv …“). Admins aus der `.env` können weder pausiert noch abgelehnt noch gelöscht werden.
 
 ---
 
 ## 🔒 Datenschutz und Sicherheit
 
-- **Whitelist:** Nur Telegram-User-IDs aus `ALLOWED_USER_IDS` können den Bot benutzen. Ist die Liste leer, ist niemand freigeschaltet.
+- **Freischaltung:** Nur Admins (`ALLOWED_USER_IDS`) und von einem Admin freigeschaltete Nutzer können den Bot benutzen. Von unbekannten Nutzern wird erst etwas gespeichert (Telegram-Name, Username, ID), wenn sie selbst eine Freischaltung anfragen.
+- **Admins sehen keine Einträge anderer:** Der Adminbereich liest von anderen Nutzern ausschließlich Telegram-Name, Username, Status, Anzahl der Einträge und den Zeitpunkt des letzten Eintrags. Die Testsuite prüft ausdrücklich, dass nichts anderes beim Admin ankommt.
 - **Strikte Trennung der Nutzer:** Jede Abfrage filtert auf die Telegram-ID des anfragenden Nutzers. Das gilt für Liste, Löschen, Statistik, Export und alle Vorschläge (Orte, Personen, eigene Stichworte). Die Tabellen `entry_keywords` und `entry_partners` haben keine eigene Nutzer-Spalte; der Besitzer ergibt sich immer aus dem verknüpften Eintrag. Die Testsuite prüft das ausdrücklich, auch mit gleichen Namen bei verschiedenen Nutzern.
 - **Nur private Chats**, siehe [oben](#verhalten-in-gruppen-und-bei-fremden-nutzern).
 - **Lokale Speicherung:** Alle Einträge liegen in deiner SQLite-Datei (bei Docker im Ordner `./data`). Es gibt kein externes Tracking und keine Cloud außer Telegram selbst.
@@ -340,7 +397,9 @@ Das Befehlsmenü muss nicht bei BotFather eingerichtet werden: Der Bot registrie
 ### 2. Eigene Telegram-User-ID herausfinden
 
 - Den Bot [@userinfobot](https://t.me/userinfobot) anschreiben; er nennt die ID sofort.
-- **Oder** den eigenen Bot zunächst mit leerem `ALLOWED_USER_IDS` starten und ihm `/start` schicken. Die Antwort „⛔ Zugriff verweigert“ enthält die eigene ID.
+- **Oder** den eigenen Bot zunächst mit leerem `ALLOWED_USER_IDS` starten und ihm `/start` schicken. Die Antwort „🔒 Dieser Bot ist privat.“ enthält die eigene ID.
+
+Diese ID kommt als Admin in `ALLOWED_USER_IDS`. Weitere Nutzer müssen nicht eingetragen werden; sie fragen ihre Freischaltung im Bot an.
 
 ### 3. Konfiguration (`.env`)
 
@@ -351,7 +410,7 @@ cp .env.example .env
 | Variable | Pflicht | Standard | Bedeutung |
 | :--- | :--- | :--- | :--- |
 | `TELEGRAM_BOT_TOKEN` | **ja** | – | Token von @BotFather. Fehlt er, beendet sich der Bot mit „TELEGRAM_BOT_TOKEN ist nicht gesetzt oder leer.“ |
-| `ALLOWED_USER_IDS` | praktisch ja | leer (niemand) | Kommagetrennte Telegram-User-IDs, z.B. `123456789,987654321`. Ungültige Werte werden mit Warnung im Log ignoriert. |
+| `ALLOWED_USER_IDS` | praktisch ja | leer (kein Admin) | Kommagetrennte Telegram-User-IDs der **Admins**, z.B. `123456789`. Admins haben immer vollen Zugriff, bekommen die Freischaltungsanfragen und können `/admin` nutzen. Alle anderen Nutzer fragen ihre Freischaltung im Bot an. Ungültige Werte werden mit Warnung im Log ignoriert. |
 | `DB_PATH` | nein | `/app/data/tracker.db` | Pfad zur SQLite-Datei. Fehlende Ordner werden angelegt. In `docker-compose.yml` fest auf `/app/data/tracker.db` gesetzt. |
 | `TZ` | nein | `Europe/Berlin` | Zeitzone für Zeitstempel und Statistiken (IANA-Name, z.B. `Europe/Vienna`). Ein ungültiger Wert fällt mit Warnung auf `Europe/Berlin` zurück. |
 | `KEYWORDS` | nein | leer | Vordefinierte Stichworte, kommagetrennt. Leer = kein Stichwort-Schritt. Details unten. |
@@ -455,6 +514,7 @@ Statt `latest` kann eine feste Version eingetragen werden:
 
 Für jedes Release `vX.Y.Z` gibt es die Image-Tags `X.Y.Z` und `X.Y` (siehe [CI/CD](#-cicd-mit-github-actions)). Ein Rollback ist ein Wechsel auf eine ältere Version und `docker compose up -d`:
 
+- **1.5.x → 1.4.x** ist möglich. Die Tabelle `users` stört 1.4 nicht, wird dort aber ignoriert: Dann haben wieder nur die IDs aus `ALLOWED_USER_IDS` Zugriff. Nach einem erneuten Update auf 1.5 gelten alle Freischaltungen wieder wie vorher.
 - **1.4.x → 1.3.0** ist möglich. Die zusätzliche Tabelle `entry_partners` stört 1.3.0 nicht. Einträge mit mehreren Personen erscheinen dort aber in Vorschlägen und Statistik als ein einziger Name („Julia, Alex“). Nach einem erneuten Update auf 1.4 werden Einträge, die zwischenzeitlich mit 1.3.0 angelegt wurden, automatisch nachgetragen.
 - **1.3.0 → 1.2.x** ist ebenfalls möglich; die Stichworte stehen weiterhin auch in `entries.keywords`.
 
@@ -536,6 +596,20 @@ Jede ausgewählte Person eines Eintrags als eigene Zeile; Grundlage für die Per
 
 Primärschlüssel `(entry_id, name)`.
 
+### Tabelle `users`
+
+Ein Eintrag pro bekanntem Telegram-Nutzer (seit v1.5.0); Grundlage für Freischaltung und Adminbereich.
+
+| Spalte | Typ | Beschreibung |
+| :--- | :--- | :--- |
+| `user_id` | `INTEGER PRIMARY KEY` | Telegram-ID |
+| `first_name`, `last_name`, `username` | `TEXT NULL` | Telegram-Profil, bei jeder Nachricht des Nutzers aktualisiert |
+| `status` | `TEXT NOT NULL` | `'pending'` (Anfrage offen), `'approved'` (aktiv), `'paused'` (nur lesen) oder `'rejected'` (abgelehnt); per `CHECK` erzwungen |
+| `created_at` | `TEXT NOT NULL` | Zeitpunkt der Anfrage bzw. Übernahme (RFC 3339, UTC) |
+| `status_changed_at` | `TEXT NOT NULL` | Zeitpunkt der letzten Statusänderung |
+
+Admins aus `ALLOWED_USER_IDS` werden beim Start als `approved` eingetragen; ihr Zugriff hängt aber nie von dieser Tabelle ab.
+
 ### Doppelte Speicherung (Dual-Write)
 
 Stichworte und Personen werden beim Speichern in **einer Transaktion** zweimal geschrieben:
@@ -555,6 +629,7 @@ Beim Start, jeweils idempotent (mehrfaches Ausführen ändert nichts):
 2. Fehlende Tabellen und Indizes werden angelegt.
 3. **Stichwort-Nachtrag:** Einträge mit gefüllter `keywords`-Spalte, aber ohne Zeilen in `entry_keywords` (vor v1.2.1 gespeichert oder nach einem Rollback) bekommen ihre Zeilen.
 4. **Personen-Nachtrag:** Einträge mit gefüllter `partner_name`-Spalte, aber ohne Zeilen in `entry_partners` (vor v1.4.0 gespeichert oder nach einem Rollback) bekommen eine Zeile mit dem getrimmten Namen. Ältere Versionen haben genau einen Namen pro Eintrag gespeichert; er bleibt eine Person, auch wenn er ein Komma enthält. Im Log erscheint dann „Partner-Tabelle für N bestehende Einträge befüllt.“
+5. **Nutzer-Übernahme (v1.5.0):** Jede Telegram-ID, die schon Einträge hat, aber noch nicht in `users` steht, wird eingetragen. Ihre Einträge bleiben unverändert und gehören weiter ihr. IDs, die in `ALLOWED_USER_IDS` stehen, werden dabei Admins mit vollem Zugriff. IDs, die **nicht mehr** in `ALLOWED_USER_IDS` stehen (früher freigeschaltet, später entfernt), werden **pausiert**: Sie können ihre alten Daten ansehen, aber nichts Neues speichern, bis ein Admin sie im Adminbereich wieder aktiviert oder ihre Daten löscht. Bereits eingetragene Nutzer und Entscheidungen der Admins werden bei späteren Starts nie überschrieben.
 
 ### Eigene Auswertungen
 
@@ -577,8 +652,11 @@ ORDER BY anzahl DESC;
 
 | Datei | Aufgabe |
 | :--- | :--- |
-| `src/main.rs` | Start: Konfiguration laden, Datenbank verbinden, Befehle registrieren, Dispatcher mit allen Handler-Zweigen aufbauen. |
-| `src/config.rs` | Liest und prüft die Umgebungsvariablen (`Config::from_env`), parst `ALLOWED_USER_IDS` und `KEYWORDS`, ermittelt die Commit-SHA. |
+| `src/main.rs` | Start: Konfiguration laden, Datenbank verbinden, Admins eintragen, Befehle registrieren, Dispatcher starten. |
+| `src/bot.rs` | Handler-Baum (`schema()`) mit Chat-Prüfung, Zugriffsprüfung und allen Zweigen; Befehlsmenüs für Nutzer und Admins. |
+| `src/access.rs` | Nutzerverwaltung: Status (`UserStatus`), Zugriffsstufen (`Access`), Tabelle `users`, Anfragen, Statuswechsel, Admin-Übersicht, Löschen aller Daten eines Nutzers. |
+| `src/admin.rs` | Freischaltungsanfragen, Pausemodus und Adminbereich: Texte, Keyboards, Callback-Kennungen (`AdminAction`) und Handler. |
+| `src/config.rs` | Liest und prüft die Umgebungsvariablen (`Config::from_env`), parst `ALLOWED_USER_IDS` (Admins) und `KEYWORDS`, ermittelt die Commit-SHA. |
 | `src/handlers.rs` | Dialog-Zustände (`State`), Befehle, Text- und Button-Handler, Mehrfachauswahl-Logik, Schutz für Gruppen-Chats. |
 | `src/keyboards.rs` | Alle Inline-Keyboards und Callback-Kennungen. |
 | `src/database.rs` | SQLite-Zugriff: Schema, Migrationen, Speichern, Löschen, Vorschläge, Statistiken. |
@@ -602,6 +680,7 @@ Jeder private Chat hat einen eigenen Zustand (gespeichert in `InMemStorage`, als
 | `Keywords` | Stichwort-Mehrfachauswahl (eigene Stichworte + ausgewählte Indizes). |
 | `Description` | Notiz. |
 | `DeleteConfirm` | Aktive Sicherheitsabfrage von `/liste` mit den exakten Eintrags-IDs. |
+| `AdminDeleteConfirm` | Aktive letzte Bestätigung (Schritt 2) zum Löschen aller Daten eines Nutzers, mit dessen ID. |
 
 Jeder Zustand mit Keyboard merkt sich die ID der Nachricht, die das aktuelle Keyboard trägt. Darüber werden alte Buttons entfernt und Klicks auf veraltete Nachrichten erkannt. Buttons übertragen nur Indizes oder IDs, nie Namen oder Texte.
 
@@ -609,9 +688,10 @@ Jeder Zustand mit Keyboard merkt sich die ID der Nachricht, die das aktuelle Key
 
 1. **Chat-Prüfung zuerst:** Nachrichten und Buttons aus Gruppen, Supergruppen und Kanälen werden vor allem anderen abgefangen und nur mit dem Gruppen-Hinweis beantwortet. Sie erreichen weder den Dialog-Speicher noch die Datenbank.
 2. **Dialog laden** für den privaten Chat.
-3. **Freischaltung prüfen** (`ALLOWED_USER_IDS`).
-4. **Verarbeiten:** Befehle haben Vorrang; sonst entscheidet der Dialog-Zustand, welcher Handler eine Textnachricht bekommt. Buttons laufen alle über `handle_callback_query`.
-5. Zusätzlich gibt es einen Zweig für `my_chat_member`-Updates (Bot wurde einer Gruppe hinzugefügt).
+3. **Zugriff prüfen:** Admin laut `ALLOWED_USER_IDS`, sonst Status aus der Tabelle `users` (unbekannt, Anfrage offen, aktiv, pausiert, abgelehnt). Das gespeicherte Telegram-Profil bekannter Nutzer wird dabei aktualisiert. Kann die Datenbank nicht gelesen werden, wird das Update verworfen (kein Zugriff aus Versehen).
+4. **Ohne Lesezugriff** (unbekannt, offen, abgelehnt) gibt es nur den Freischaltungs-Ablauf.
+5. **Verarbeiten:** Admin-Buttons gehen in den Adminbereich, der die Admin-Rolle noch einmal prüft. Pausierte Nutzer erreichen Befehle (nur lesend), alle anderen Buttons und Dialog-Nachrichten werden abgewiesen. Sonst haben Befehle Vorrang, und der Dialog-Zustand entscheidet, welcher Handler eine Textnachricht bekommt; Buttons laufen über `handle_callback_query`.
+6. Zusätzlich gibt es einen Zweig für `my_chat_member`-Updates (Bot wurde einer Gruppe hinzugefügt).
 
 ---
 
@@ -651,7 +731,7 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **181 Tests** in vier Dateien:
+Die Testsuite umfasst **221 Tests** in sechs Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
@@ -659,8 +739,10 @@ Die Testsuite umfasst **181 Tests** in vier Dateien:
 | `tests/database_tests.rs` | 61 | Speichern, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
 | `tests/handler_tests.rs` | 61 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz |
 | `tests/utils_tests.rs` | 32 | Datums-Parsing, Zusammenfassung, Liste, Statistik-Text, CSV |
+| `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
+| `tests/bot_flow_tests.rs` | 20 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Migration einer v1.4-Datenbank |
 
-Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht.
+Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht. Die End-to-End-Tests (`tests/common/mod.rs`) starten einen lokalen HTTP-Mock-Server (`wiremock`) als Bot-API, schicken Nachrichten und Button-Klicks als verschiedene Nutzer und prüfen, was der Bot an wen geschickt hat. Buttons werden dabei wie in Telegram nur gedrückt, wenn der Bot sie gerade anzeigt; für Angriffsszenarien gibt es zusätzlich gefälschte Callback-Daten.
 
 ### Mitarbeit
 
@@ -690,8 +772,20 @@ Die Anmeldung an der Registry nutzt das eingebaute `GITHUB_TOKEN` mit der Berech
 
 ## 🩺 Fehlerbehebung und FAQ
 
-**Der Bot antwortet mit „⛔ Zugriff verweigert“.**
-Die angezeigte ID in `ALLOWED_USER_IDS` eintragen und den Bot neu starten (`docker compose up -d`).
+**Der Bot antwortet mit „🔒 Dieser Bot ist privat.“**
+Der Nutzer ist noch nicht freigeschaltet. Normale Nutzer tippen auf **📨 Freischaltung anfragen**, ein Admin nimmt die Anfrage an. Für einen Admin: die angezeigte ID in `ALLOWED_USER_IDS` eintragen und den Bot neu starten (`docker compose up -d`).
+
+**Ich bekomme als Admin keine Freischaltungsanfragen.**
+Der Admin muss dem Bot einmal selbst geschrieben haben (z.B. `/start`); vorher darf ein Bot ihm keine Nachrichten schicken. Im Log steht dann „Konnte Admin … nicht über eine neue Anfrage benachrichtigen“. Offene Anfragen sind unabhängig davon unter `/admin` → **📨 Offene Anfragen** zu sehen.
+
+**`/admin` fehlt im Telegram-Menü.**
+Das Admin-Menü wird beim Start für jede Admin-ID gesetzt. Hat der Admin dem Bot noch nie geschrieben, klappt das nicht (Hinweis im Log). `/admin` funktioniert trotzdem, wenn man es eintippt; nach dem nächsten Neustart erscheint es auch im Menü.
+
+**Ein abgelehnter Nutzer soll doch Zugriff bekommen.**
+`/admin` → **👥 Nutzerliste** → Nutzer antippen → **✅ Doch freischalten**.
+
+**Ein früherer Nutzer ist nach dem Update auf 1.5 „pausiert“.**
+Er stand nicht mehr in `ALLOWED_USER_IDS`, hatte aber Einträge. Seine Daten sind vollständig erhalten. Im Adminbereich mit **▶️ Wieder aktivieren** freischalten oder mit **🗑️ Alle Daten löschen** entfernen.
 
 **Der Bot startet nicht: „TELEGRAM_BOT_TOKEN ist nicht gesetzt oder leer“.**
 In der `.env` fehlt der Token oder ist leer. (Fehlt die `.env` ganz, bricht schon `docker compose up` mit „env file … not found“ ab; sie muss neben der `docker-compose.yml` liegen.)
@@ -732,6 +826,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
+| **1.5.0** | 17.12.2026 | **Mehrere Nutzer und Adminbereich:** `ALLOWED_USER_IDS` sind jetzt Admins; neue Nutzer fragen ihre Freischaltung im Bot an (Annehmen/Ablehnen, abgelehnt = keine neue Anfrage). `/admin` mit Nutzerliste (nur Name, Username, Anzahl, letzter Eintrag), offenen Anfragen, Pausemodus (nur lesen, nichts wird gelöscht) und Löschen aller Daten eines Nutzers nach doppelter Bestätigung. Neue Tabelle `users`; bestehende Daten bleiben ihren Nutzern zugeordnet. End-to-End-Tests gegen eine simulierte Telegram-API. |
 | **1.4.0** | 13.12.2026 | **Mehrere Personen pro Eintrag:** Personen-Mehrfachauswahl nach „Mit anderer Person“, neue Namen per Nachricht, Tabelle `entry_partners` mit automatischem Nachtrag, „Top Partner“ zählt jede Person einzeln. |
 | **1.3.0** | 12.12.2026 | **Eigene Stichworte** per Nachricht, die bei neuen Einträgen wieder angeboten werden; `KEYWORDS` auf 5 begrenzt, insgesamt bis zu 15 Stichwort-Buttons. |
 | **1.2.2** | 06.12.2026 | Löschen exakt nach Eintrags-ID mit aktiver Sicherheitsabfrage; Bot arbeitet nur noch in privaten Chats; `latest`-Image nur noch von `main`. |

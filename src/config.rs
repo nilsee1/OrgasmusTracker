@@ -16,7 +16,9 @@ pub enum ConfigError {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bot_token: String,
-    pub allowed_user_ids: HashSet<i64>,
+    /// Telegram user IDs from `ALLOWED_USER_IDS`. Since multi-user support
+    /// these are the admins; other users request access in the bot.
+    pub admin_user_ids: HashSet<i64>,
     pub db_path: String,
     pub timezone: chrono_tz::Tz,
     pub keywords: Vec<String>,
@@ -43,7 +45,7 @@ impl Config {
         }
 
         let raw_allowed = lookup("ALLOWED_USER_IDS").unwrap_or_default();
-        let allowed_user_ids = Self::parse_allowed_user_ids(&raw_allowed);
+        let admin_user_ids = Self::parse_allowed_user_ids(&raw_allowed);
 
         let db_path = lookup("DB_PATH")
             .unwrap_or_else(|| "/app/data/tracker.db".to_string())
@@ -64,7 +66,7 @@ impl Config {
 
         Ok(Self {
             bot_token,
-            allowed_user_ids,
+            admin_user_ids,
             db_path,
             timezone,
             keywords,
@@ -94,9 +96,10 @@ impl Config {
         allowed
     }
 
-    /// Check if the given Telegram user ID is authorized.
-    pub fn is_user_allowed(&self, user_id: i64) -> bool {
-        self.allowed_user_ids.contains(&user_id)
+    /// Check if the given Telegram user ID is an admin (listed in
+    /// `ALLOWED_USER_IDS`).
+    pub fn is_admin(&self, user_id: i64) -> bool {
+        self.admin_user_ids.contains(&user_id)
     }
 }
 
