@@ -11,8 +11,8 @@ use orgasmus_tracker::handlers::{
     parse_partner_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
     resolve_suggestion_index, restored_delete_selection, selected_keywords, selected_partners,
     state_after_quality, Command, State, TypedSelection, DELETE_CONFIRM_INACTIVE_ALERT,
-    GROUP_CHAT_NOTICE, KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_PROMPT_TEXT, KEYWORDS_TEXT_HINT,
-    PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, SELECTION_INACTIVE_ALERT,
+    ENTRY_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_PROMPT_TEXT,
+    KEYWORDS_TEXT_HINT, PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, SELECTION_INACTIVE_ALERT,
     SELECTION_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
@@ -768,24 +768,35 @@ fn test_draft_for_finish_before_keyword_step_keeps_keywords_unset() {
     ];
 
     for state in states {
-        let finished = draft_for_finish(state, &keywords);
+        let finished = draft_for_finish(state, &keywords).unwrap();
         assert_eq!(finished, draft);
         assert_eq!(finished.keywords, None);
         // The summary must not suggest a deliberate "no keywords" choice
         assert!(!format_detailed_summary(&finished).contains("Stichworte"));
     }
+}
 
-    // Finishing from the type selection starts from an empty detailed draft
+#[test]
+fn test_draft_for_finish_without_an_entry_in_progress_yields_nothing() {
+    // E.g. the entry was saved already or the bot was restarted
     for state in [
         State::Start,
         State::ChooseType {
             last_keyboard_msg_id: Some(1),
         },
+        State::DeleteConfirm {
+            ids: vec![1, 2],
+            last_keyboard_msg_id: Some(1),
+        },
+        State::AdminDeleteConfirm {
+            target_user_id: 1,
+            last_keyboard_msg_id: Some(1),
+        },
     ] {
-        let finished = draft_for_finish(state, &keywords);
-        assert_eq!(finished.r#type, "detailed");
-        assert_eq!(finished.keywords, None);
+        assert_eq!(draft_for_finish(state, &config_keywords()), None);
     }
+    // Telegram's limit for alert texts
+    assert!(ENTRY_INACTIVE_ALERT.chars().count() <= 200);
 }
 
 #[test]
@@ -801,7 +812,8 @@ fn test_draft_for_finish_in_keyword_step_completes_selection() {
             last_keyboard_msg_id: Some(1),
         },
         &keywords,
-    );
+    )
+    .unwrap();
     assert_eq!(empty.keywords, Some(Vec::new()));
     assert!(format_detailed_summary(&empty).contains("🏷️ <b>Stichworte:</b> <i>Keine</i>"));
 
@@ -814,7 +826,8 @@ fn test_draft_for_finish_in_keyword_step_completes_selection() {
             last_keyboard_msg_id: Some(1),
         },
         &keywords,
-    );
+    )
+    .unwrap();
     assert_eq!(
         selected.keywords,
         Some(vec!["Entspannt".to_string(), "Spontan".to_string()])
@@ -834,7 +847,8 @@ fn test_draft_for_finish_in_description_keeps_keyword_step_result() {
                 last_keyboard_msg_id: Some(1),
             },
             &keywords,
-        );
+        )
+        .unwrap();
         assert_eq!(finished.keywords, result);
     }
 
@@ -845,7 +859,8 @@ fn test_draft_for_finish_in_description_keeps_keyword_step_result() {
             last_keyboard_msg_id: Some(1),
         },
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(skipped.keywords, None);
 }
 
@@ -1268,7 +1283,8 @@ fn test_draft_for_finish_in_keyword_step_includes_custom_keywords() {
             last_keyboard_msg_id: Some(1),
         },
         &config_keywords(),
-    );
+    )
+    .unwrap();
     // Stored in button order: default keywords first, then custom keywords
     assert_eq!(finished.keywords, Some(strings(&["Intensiv", "Abends"])));
     assert!(format_detailed_summary(&finished).contains("🏷️ <b>Stichworte:</b> Intensiv, Abends"));
@@ -1586,7 +1602,8 @@ fn test_draft_for_finish_in_partner_step_takes_selected_persons() {
             last_keyboard_msg_id: Some(1),
         },
         &config_keywords(),
-    );
+    )
+    .unwrap();
     // Stored in button order, not in click order; the keyword step was not reached
     assert_eq!(finished.partners, strings(&["Julia", "Sam"]));
     assert_eq!(finished.keywords, None);
@@ -1602,7 +1619,8 @@ fn test_draft_for_finish_in_partner_step_takes_selected_persons() {
             last_keyboard_msg_id: Some(1),
         },
         &config_keywords(),
-    );
+    )
+    .unwrap();
     assert!(none.partners.is_empty());
     assert!(format_detailed_summary(&none).contains("👥 <b>Begleitung:</b> Mit anderer Person\n"));
 
@@ -1615,7 +1633,8 @@ fn test_draft_for_finish_in_partner_step_takes_selected_persons() {
             last_keyboard_msg_id: Some(1),
         },
         &config_keywords(),
-    );
+    )
+    .unwrap();
     assert_eq!(later.partners, draft.partners);
 }
 

@@ -3,10 +3,10 @@
 
 mod common;
 
-use common::{Harness, TgUser};
+use common::{ApiFailure, Harness, TgUser};
 use orgasmus_tracker::access::UserStatus;
 use orgasmus_tracker::admin::{AdminAction, ACCESS_REQUEST};
-use orgasmus_tracker::keyboards::{LIST_DELETE_EXECUTE, TYPE_SIMPLE};
+use orgasmus_tracker::keyboards::{ACTION_FINISH, LIST_DELETE_EXECUTE, TYPE_SIMPLE};
 use orgasmus_tracker::models::NewEntry;
 
 const ADMIN_ID: i64 = 1001;
@@ -899,4 +899,202 @@ async fn migration_is_idempotent_and_keeps_admin_decisions_across_restarts() {
         assert_eq!(db.get_all_entries(4242).await.unwrap().len(), 2);
         db.pool().close().await;
     }
+}
+
+// =============================================================================
+// Telegram's limits: message length and flood control
+// =============================================================================
+
+/// 429 without a waiting time, so that the tests do not have to wait.
+const TOO_MANY_REQUESTS: ApiFailure = ApiFailure::TooManyRequests { retry_after: 0 };
+
+#[tokio::test]
+async fn list_and_deletion_work_with_ten_entries_of_maximum_length() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = admin();
+    let partners: Vec<String> = (0..10).map(|i| format!("{i}{}", "p".repeat(99))).collect();
+    let keywords: Vec<String> = (0..15)
+        .map(|i| format!("{i:02}{}", "k".repeat(18)))
+        .collect();
+    for _ in 0..11 {
+        h.db.add_entry(NewEntry {
+            user_id: user.id,
+            entry_type: "detailed",
+            timestamp: "2026-12-17 12:00",
+            company: Some("Mit anderer Person"),
+            partners: &partners,
+            location: Some(&"o".repeat(100)),
+            quality: Some(10),
+            keywords: &keywords,
+            description: Some(&"n".repeat(300)),
+            created_at: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    // The simulated API refuses messages that are too long, like Telegram
+    let mark = h.mark();
+    h.send_text(&user, "/liste").await;
+    assert!(h.sent_since_contains(mark, user.id, "Deine letzten 10 Einträge"));
+    h.press(&user, "Einträge löschen").await;
+    assert!(h.sent_since_contains(mark, user.id, "Wähle die Nummern"));
+    for number in 1..=10 {
+        h.press(&user, &format!("⬜ {number}")).await;
+    }
+    h.press(&user, "Auswahl löschen (10)").await;
+    assert!(h.sent_since_contains(mark, user.id, "Sicherheitsabfrage"));
+    h.press(&user, "Ja, endgültig löschen").await;
+    assert!(h.sent_since_contains(mark, user.id, "erfolgreich gelöscht"));
+    assert_eq!(h.entry_count(user.id).await, 1);
+    assert!(h.refused_calls().is_empty());
+}
+
+#[tokio::test]
+async fn requests_refused_by_the_flood_control_are_sent_again() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = admin();
+
+    // New messages
+    let mark = h.mark();
+    h.fail_next(
+        "sendMessage",
+        1,
+        ApiFailure::TooManyRequests { retry_after: 1 },
+    );
+    let start = std::time::Instant::now();
+    h.send_text(&user, "/orgasmus").await;
+    assert!(
+        start.elapsed() >= std::time::Duration::from_secs(1),
+        "waits"
+    );
+    assert_eq!(h.texts_since(mark, user.id).len(), 1, "sent only once");
+
+    // Button answers and edited messages, up to three retries each
+    let mark = h.mark();
+    h.fail_next("answerCallbackQuery", 3, TOO_MANY_REQUESTS);
+    h.fail_next("editMessageText", 3, TOO_MANY_REQUESTS);
+    h.press(&user, "Einfach (Jetzt)").await;
+    assert!(h.sent_since_contains(mark, user.id, "erfolgreich gespeichert"));
+    assert_eq!(h.entry_count(user.id).await, 1);
+
+    // File uploads
+    let mark = h.mark();
+    h.fail_next("sendDocument", 1, TOO_MANY_REQUESTS);
+    h.send_text(&user, "/export").await;
+    let uploads = h.calls_since(mark);
+    let upload = uploads.iter().find(|c| c.method == "sendDocument").unwrap();
+    assert!(upload.raw.contains(";simple;"), "{}", upload.raw);
+
+    assert_eq!(h.refused_calls().len(), 8);
+}
+
+#[tokio::test]
+async fn flood_control_retries_are_limited_and_other_errors_not_retried() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = admin();
+
+    // Given up after three retries
+    h.fail_next("sendMessage", 4, TOO_MANY_REQUESTS);
+    h.expect_handler_error("Retry after 0");
+    h.send_text(&user, "/hilfe").await;
+    assert_eq!(h.refused_calls().len(), 4);
+
+    // A waiting time that is too long is not waited for
+    h.fail_next(
+        "sendMessage",
+        1,
+        ApiFailure::TooManyRequests { retry_after: 3600 },
+    );
+    h.expect_handler_error("Retry after 3600");
+    h.send_text(&user, "/hilfe").await;
+    assert_eq!(h.refused_calls().len(), 5);
+
+    // Other errors are not retried
+    h.fail_next("sendMessage", 1, ApiFailure::BadRequest);
+    h.expect_handler_error("simulated failure");
+    h.send_text(&user, "/hilfe").await;
+    assert_eq!(h.refused_calls().len(), 6);
+
+    let mark = h.mark();
+    h.send_text(&user, "/hilfe").await;
+    assert_eq!(h.texts_since(mark, user.id).len(), 1, "works again");
+}
+
+#[tokio::test]
+async fn replies_to_users_without_access_are_not_retried() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = alice();
+
+    h.fail_next("sendMessage", 1, TOO_MANY_REQUESTS);
+    h.expect_handler_error("Retry after 0");
+    h.send_text(&user, "/start").await;
+    assert_eq!(h.refused_calls().len(), 1);
+    assert!(h.texts_since(0, user.id).is_empty());
+
+    // But the admins are notified reliably of a new request
+    h.send_text(&user, "/start").await;
+    h.fail_next("sendMessage", 1, TOO_MANY_REQUESTS);
+    h.press(&user, "Freischaltung anfragen").await;
+    assert!(h.sent_since_contains(0, ADMIN_ID, "Neue Anfrage auf Freischaltung"));
+}
+
+#[tokio::test]
+async fn simple_entry_is_saved_only_once_if_the_confirmation_fails() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = admin();
+
+    h.send_text(&user, "/orgasmus").await;
+    h.fail_next("editMessageText", 1, ApiFailure::BadRequest);
+    h.expect_handler_error("simulated failure");
+    h.press(&user, "Einfach (Jetzt)").await;
+    assert_eq!(h.entry_count(user.id).await, 1);
+
+    // The button is still shown; pressing it again saves nothing
+    let mark = h.mark();
+    h.press(&user, "Einfach (Jetzt)").await;
+    assert!(h.alerts_since(mark)[0].contains("schon gespeichert"));
+    assert_eq!(h.entry_count(user.id).await, 1);
+
+    // Neither does the old button while a new entry has been started
+    let old_message = h.find_button(user.id, "Einfach (Jetzt)").unwrap().0;
+    h.send_text(&user, "/orgasmus").await;
+    h.press_raw(&user, old_message, TYPE_SIMPLE).await;
+    assert_eq!(h.entry_count(user.id).await, 1);
+    h.press(&user, "Einfach (Jetzt)").await;
+    assert_eq!(h.entry_count(user.id).await, 2);
+}
+
+#[tokio::test]
+async fn detailed_entry_is_saved_only_once_if_the_confirmation_fails() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let user = admin();
+
+    // Saved with "Fertigstellen"
+    h.send_text(&user, "/orgasmus").await;
+    h.press(&user, "Ausführlich").await;
+    h.fail_next("editMessageText", 1, ApiFailure::BadRequest);
+    h.expect_handler_error("simulated failure");
+    h.press(&user, "Fertigstellen").await;
+    assert_eq!(h.entry_count(user.id).await, 1);
+    let mark = h.mark();
+    h.press(&user, "Fertigstellen").await;
+    assert!(h.alerts_since(mark)[0].contains("schon gespeichert"));
+    assert_eq!(h.entry_count(user.id).await, 1);
+
+    // Saved by sending the description
+    h.send_text(&user, "/orgasmus").await;
+    h.press(&user, "Ausführlich").await;
+    h.press(&user, "Jetzt (Aktuelle Zeit)").await;
+    h.press(&user, "Alleine").await;
+    h.send_text(&user, "Zuhause").await;
+    h.press(&user, "⭐ 7").await;
+    h.press(&user, "➡️ Weiter").await;
+    h.fail_next("sendMessage", 1, ApiFailure::BadRequest);
+    h.expect_handler_error("simulated failure");
+    h.send_text(&user, "Schön").await;
+    assert_eq!(h.entry_count(user.id).await, 2);
+    h.send_text(&user, "Schön").await;
+    h.press_raw(&user, 1, ACTION_FINISH).await;
+    assert_eq!(h.entry_count(user.id).await, 2);
 }

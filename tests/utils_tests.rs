@@ -1,11 +1,11 @@
 use orgasmus_tracker::models::{
     DraftEntry, Entry, KeywordStatItem, RankedStatItem, StatsSummary, TimeOfDayDistribution,
-    BEST_KEYWORD_MIN_COUNT, MAX_DESCRIPTION_LENGTH, TOP_KEYWORDS_STATS_LIMIT,
+    BEST_KEYWORD_MIN_COUNT, MAX_DESCRIPTION_LENGTH, MAX_LIST_TEXT_LENGTH, TOP_KEYWORDS_STATS_LIMIT,
 };
 use orgasmus_tracker::utils::{
     escape_csv_field, format_detailed_summary, format_entries_list_text, format_quality_delta,
     format_statistics_text, format_timestamp_display, generate_csv_export, join_keywords,
-    parse_german_datetime,
+    parse_german_datetime, truncate_text, visible_message_length,
 };
 
 #[test]
@@ -110,6 +110,85 @@ fn test_format_entries_list_text_truncation() {
     let expected_truncated = format!("{}…", "X".repeat(MAX_DESCRIPTION_LENGTH));
     assert!(text.contains(&expected_truncated));
     assert!(!text.contains(&long_desc));
+}
+
+/// A detailed entry whose free-text fields are filled with `c`.
+fn filled_entry(c: &str, partners: usize, location: usize, keywords: usize, notes: usize) -> Entry {
+    let text = |n: usize| (n > 0).then(|| c.repeat(n));
+    Entry {
+        id: 1,
+        user_id: 123,
+        r#type: "detailed".to_string(),
+        timestamp: "2026-10-19 18:30".to_string(),
+        company: Some("Mit anderer Person".to_string()),
+        partner_name: text(partners),
+        location: text(location),
+        quality: Some(10),
+        keywords: text(keywords),
+        description: text(notes),
+        created_at: "2026-10-19T18:30:00Z".to_string(),
+    }
+}
+
+#[test]
+fn test_truncate_text() {
+    assert_eq!(truncate_text("Grüße", 5), "Grüße");
+    assert_eq!(truncate_text("Grüße", 3), "Grü…");
+    assert_eq!(truncate_text("😀😀", 1), "😀…");
+    assert_eq!(truncate_text("abc", 0), "…");
+    assert_eq!(truncate_text("", 0), "");
+}
+
+#[test]
+fn test_visible_message_length_counts_like_telegram() {
+    assert_eq!(visible_message_length("<b>Grüße</b>"), 5);
+    // Entities are one character, emojis two UTF-16 code units
+    assert_eq!(visible_message_length("a &lt;b&gt; &amp; 😀"), 10);
+    assert_eq!(visible_message_length("&amp;lt;"), 4);
+}
+
+#[test]
+fn test_format_entries_list_text_fits_into_one_message() {
+    // Ten notes of the maximum length used to exceed Telegram's limit
+    let notes = vec![filled_entry("n", 0, 10, 10, MAX_DESCRIPTION_LENGTH); 10];
+    // Every field at its maximum: 10 partners, location, 15 keywords, note
+    let everything = vec![filled_entry("x", 1018, 100, 328, 300); 10];
+    // Characters that are longer in HTML or in UTF-16
+    let escaped = vec![filled_entry("&", 1018, 100, 328, 300); 10];
+    let emojis = vec![filled_entry("😀", 1018, 100, 328, 300); 10];
+
+    for entries in [notes, everything, escaped, emojis] {
+        let text = format_entries_list_text(&entries);
+        let length = visible_message_length(&text);
+        assert!(length <= MAX_LIST_TEXT_LENGTH, "{length}");
+        // The available space is used
+        assert!(length > MAX_LIST_TEXT_LENGTH - 100, "{length}");
+        assert!(text.contains("<b>10.</b>"), "no entry is left out");
+        assert!(text.contains("Lange Angaben sind gekürzt"));
+        assert_eq!(text.matches("<b>").count(), text.matches("</b>").count());
+        assert!(
+            !text.contains("&…") && !text.contains("&amp…"),
+            "cut escape"
+        );
+    }
+}
+
+#[test]
+fn test_format_entries_list_text_shortens_only_long_fields() {
+    let mut entries = vec![filled_entry("n", 0, 0, 0, MAX_DESCRIPTION_LENGTH); 10];
+    entries[3] = filled_entry("k", 20, 20, 20, 50);
+    let text = format_entries_list_text(&entries);
+
+    assert!(text.contains("Lange Angaben sind gekürzt"));
+    assert!(!text.contains(&"n".repeat(MAX_DESCRIPTION_LENGTH)));
+    assert!(text.contains(&format!("📝 Notiz: {}\n", "k".repeat(50))));
+    assert!(text.contains(&format!("📍 Ort: {}\n", "k".repeat(20))));
+
+    // Nothing is shortened and no hint is shown as long as the list fits
+    let short = format_entries_list_text(&entries[..5]);
+    assert!(short.contains(&"n".repeat(MAX_DESCRIPTION_LENGTH)));
+    assert!(!short.contains('…'));
+    assert!(!short.contains("gekürzt"));
 }
 
 #[test]

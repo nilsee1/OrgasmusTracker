@@ -25,6 +25,7 @@ use crate::handlers::{
     clear_previous_keyboard, commands_overview_text, HandlerResult, MyDialogue, State,
     PAUSED_ALERT, PAUSED_NOTICE,
 };
+use crate::telegram::RetryExt;
 use crate::utils::format_timestamp_display;
 
 // =============================================================================
@@ -505,7 +506,12 @@ async fn edit_view(
     if let Some(k) = keyboard {
         request = request.reply_markup(k);
     }
-    match request.await {
+    ignore_not_modified(request.with_retry().await)
+}
+
+/// "Message is not modified" means that the view was already shown.
+fn ignore_not_modified(result: Result<Message, RequestError>) -> HandlerResult {
+    match result {
         Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
         Err(e) => Err(e.into()),
     }
@@ -517,6 +523,7 @@ async fn notify_user(bot: &Bot, user_id: i64, text: &str) {
     if let Err(e) = bot
         .send_message(ChatId(user_id), text)
         .parse_mode(ParseMode::Html)
+        .with_retry()
         .await
     {
         log::warn!("Konnte Nutzer {} nicht benachrichtigen: {}", user_id, e);
@@ -540,6 +547,7 @@ pub async fn notify_admins_of_request(
             .send_message(ChatId(admin_id), text.clone())
             .parse_mode(ParseMode::Html)
             .reply_markup(request_notification_keyboard(user_id))
+            .with_retry()
             .await
         {
             Ok(_) => reached += 1,
@@ -566,12 +574,16 @@ pub async fn send_admin_menu(bot: &Bot, chat_id: ChatId, db: &Database) -> Handl
     bot.send_message(chat_id, format_admin_menu(&counts))
         .parse_mode(ParseMode::Html)
         .reply_markup(admin_menu_keyboard(counts.pending))
+        .with_retry()
         .await?;
     Ok(())
 }
 
 // =============================================================================
 // Handlers for users without access
+//
+// Their replies are sent without `with_retry`: waiting for Telegram's flood
+// control would let strangers pile up updates and hold up the bot.
 // =============================================================================
 
 /// Message of a user without read access (unknown, pending or rejected).
@@ -655,7 +667,11 @@ pub async fn handle_access_request_callback(
         RequestOutcome::Existing(UserStatus::Pending) => ACCESS_PENDING_TEXT,
         RequestOutcome::Existing(_) => "✅ Du bist bereits freigeschaltet. Schreib /start.",
     };
-    edit_view(&bot, chat_id, message_id, text.to_string(), None).await
+    ignore_not_modified(
+        bot.edit_message_text(chat_id, message_id, text)
+            .parse_mode(ParseMode::Html)
+            .await,
+    )
 }
 
 // =============================================================================
@@ -673,6 +689,7 @@ pub async fn handle_paused_message(bot: Bot, msg: Message, dialogue: MyDialogue)
     dialogue.exit().await?;
     bot.send_message(msg.chat.id, PAUSED_NOTICE)
         .parse_mode(ParseMode::Html)
+        .with_retry()
         .await?;
     Ok(())
 }
@@ -687,6 +704,7 @@ pub async fn handle_paused_callback(
     bot.answer_callback_query(q.id.clone())
         .text(PAUSED_ALERT)
         .show_alert(true)
+        .with_retry()
         .await?;
     dialogue.exit().await?;
     if let Some(msg) = q.regular_message() {
@@ -712,16 +730,17 @@ pub async fn handle_admin_callback(
         bot.answer_callback_query(q.id)
             .text(ADMIN_ONLY_ALERT)
             .show_alert(true)
+            .with_retry()
             .await?;
         return Ok(());
     }
     let Some(msg) = q.regular_message() else {
-        bot.answer_callback_query(q.id).await?;
+        bot.answer_callback_query(q.id).with_retry().await?;
         return Ok(());
     };
     let (chat_id, message_id) = (msg.chat.id, msg.id);
     let Some(action) = q.data.as_deref().and_then(AdminAction::parse) else {
-        bot.answer_callback_query(q.id).await?;
+        bot.answer_callback_query(q.id).with_retry().await?;
         return Ok(());
     };
     let admin_id = q.from.id.0 as i64;
@@ -739,7 +758,7 @@ pub async fn handle_admin_callback(
 
     match action {
         AdminAction::Menu => {
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             let counts = db.count_users_by_status().await?;
             edit_view(
                 &bot,
@@ -751,7 +770,7 @@ pub async fn handle_admin_callback(
             .await
         }
         AdminAction::Close => {
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             edit_view(
                 &bot,
                 chat_id,
@@ -762,7 +781,7 @@ pub async fn handle_admin_callback(
             .await
         }
         AdminAction::Users(page) | AdminAction::Requests(page) => {
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             let kind = if matches!(action, AdminAction::Users(_)) {
                 UserListKind::Users
             } else {
@@ -773,7 +792,7 @@ pub async fn handle_admin_callback(
             edit_view(&bot, chat_id, message_id, text, Some(keyboard)).await
         }
         AdminAction::User(id) => {
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             show_user_detail(&bot, chat_id, message_id, &db, &config, id, None).await
         }
         AdminAction::Approve(id)
@@ -784,6 +803,7 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_TARGET_IS_ADMIN_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return show_user_detail(&bot, chat_id, message_id, &db, &config, id, None).await;
             }
@@ -817,7 +837,7 @@ pub async fn handle_admin_callback(
                 };
             match db.change_user_status(id, from, to).await? {
                 StatusChange::Changed => {
-                    bot.answer_callback_query(q.id).await?;
+                    bot.answer_callback_query(q.id).with_retry().await?;
                     log::info!(
                         "Admin {} hat den Status von Nutzer {} auf '{}' gesetzt.",
                         admin_id,
@@ -835,6 +855,7 @@ pub async fn handle_admin_callback(
                             current.label()
                         ))
                         .show_alert(true)
+                        .with_retry()
                         .await?;
                     show_user_detail(&bot, chat_id, message_id, &db, &config, id, None).await
                 }
@@ -842,6 +863,7 @@ pub async fn handle_admin_callback(
                     bot.answer_callback_query(q.id)
                         .text(ADMIN_USER_NOT_FOUND_ALERT)
                         .show_alert(true)
+                        .with_retry()
                         .await?;
                     edit_view(
                         &bot,
@@ -861,6 +883,7 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_TARGET_IS_ADMIN_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return Ok(());
             }
@@ -868,10 +891,11 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_USER_NOT_FOUND_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return Ok(());
             };
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             if let AdminAction::DeleteStep1(_) = action {
                 let (text, keyboard) = render_delete_step1(&user);
                 return edit_view(&bot, chat_id, message_id, text, Some(keyboard)).await;
@@ -898,6 +922,7 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_DELETE_INACTIVE_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return Ok(());
             };
@@ -906,6 +931,7 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_TARGET_IS_ADMIN_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return Ok(());
             }
@@ -917,10 +943,11 @@ pub async fn handle_admin_callback(
                 bot.answer_callback_query(q.id)
                     .text(ADMIN_USER_NOT_FOUND_ALERT)
                     .show_alert(true)
+                    .with_retry()
                     .await?;
                 return Ok(());
             };
-            bot.answer_callback_query(q.id).await?;
+            bot.answer_callback_query(q.id).with_retry().await?;
             let deleted = db.delete_user_data(target).await?;
             log::info!(
                 "Admin {} hat alle Daten von Nutzer {} gelöscht ({} Einträge).",

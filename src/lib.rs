@@ -8,4 +8,5 @@ pub mod database;
 pub mod handlers;
 pub mod keyboards;
 pub mod models;
+pub mod telegram;
 pub mod utils;

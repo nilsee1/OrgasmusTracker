@@ -18,6 +18,8 @@ use orgasmus_tracker::bot::{schema, UpdateHandler};
 use orgasmus_tracker::config::Config;
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::State;
+use orgasmus_tracker::models::MAX_MESSAGE_LENGTH;
+use orgasmus_tracker::utils::visible_message_length;
 use serde_json::{json, Value};
 use teloxide::dispatching::dialogue::InMemStorage;
 use teloxide::prelude::*;
@@ -74,8 +76,48 @@ fn keyboard_buttons(markup: Option<&Value>) -> Vec<(String, String)> {
     result
 }
 
+/// An error the simulated Bot API answers with instead of executing a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiFailure {
+    /// Flood control: "429 Too Many Requests" with the seconds to wait.
+    TooManyRequests { retry_after: u32 },
+    /// Any other error, which must not be retried.
+    BadRequest,
+}
+
+impl ApiFailure {
+    fn response(self) -> ResponseTemplate {
+        match self {
+            ApiFailure::TooManyRequests { retry_after } => ResponseTemplate::new(429)
+                .set_body_json(json!({
+                    "ok": false,
+                    "error_code": 429,
+                    "description": format!("Too Many Requests: retry after {retry_after}"),
+                    "parameters": { "retry_after": retry_after }
+                })),
+            ApiFailure::BadRequest => bad_request("simulated failure"),
+        }
+    }
+}
+
+fn bad_request(description: &str) -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({
+        "ok": false,
+        "error_code": 400,
+        "description": format!("Bad Request: {description}")
+    }))
+}
+
+/// Failures planned with `Harness::fail_next`, and the calls they refused.
+#[derive(Default)]
+struct Failures {
+    planned: Vec<(String, ApiFailure)>,
+    refused: Vec<String>,
+}
+
 struct Recorder {
     calls: Arc<Mutex<Vec<ApiCall>>>,
+    failures: Arc<Mutex<Failures>>,
     next_message_id: AtomicI32,
 }
 
@@ -105,12 +147,27 @@ impl Respond for Recorder {
                 None => method,
             }
         };
+        {
+            let mut failures = self.failures.lock().unwrap();
+            if let Some(i) = failures.planned.iter().position(|(m, _)| *m == method) {
+                let (_, failure) = failures.planned.remove(i);
+                failures.refused.push(method);
+                return failure.response();
+            }
+        }
         let raw = String::from_utf8_lossy(&request.body).to_string();
         let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         let chat_id = body
             .get("chat_id")
             .and_then(Value::as_i64)
             .or_else(|| multipart_field(&raw, "chat_id").and_then(|v| v.parse().ok()));
+
+        // Like the real Bot API, refuse texts over the length limit
+        let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
+        if method.contains("essage") && visible_message_length(text) > MAX_MESSAGE_LENGTH {
+            self.failures.lock().unwrap().refused.push(method);
+            return bad_request("message is too long");
+        }
 
         let (result, message_id) = match method.as_str() {
             "answerCallbackQuery" | "setMyCommands" | "deleteMessage" => (json!(true), None),
@@ -189,6 +246,8 @@ pub struct Harness {
     pub db: Arc<Database>,
     pub me: Me,
     calls: Arc<Mutex<Vec<ApiCall>>>,
+    failures: Arc<Mutex<Failures>>,
+    expected_error: Mutex<Option<String>>,
     next_update_id: AtomicI32,
     next_user_message_id: AtomicI32,
     _db_file: Option<NamedTempFile>,
@@ -225,9 +284,11 @@ impl Harness {
         db.sync_admins(&config.admin_user_ids).await.unwrap();
         let server = MockServer::start().await;
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let failures = Arc::new(Mutex::new(Failures::default()));
         Mock::given(wiremock::matchers::any())
             .respond_with(Recorder {
                 calls: Arc::clone(&calls),
+                failures: Arc::clone(&failures),
                 next_message_id: AtomicI32::new(10_000),
             })
             .mount(&server)
@@ -249,6 +310,8 @@ impl Harness {
             db: Arc::new(db),
             me,
             calls,
+            failures,
+            expected_error: Mutex::new(None),
             next_update_id: AtomicI32::new(1),
             next_user_message_id: AtomicI32::new(1),
             _db_file: file,
@@ -271,12 +334,38 @@ impl Harness {
                 update
             ])
             .await;
+        let expected_error = self.expected_error.lock().unwrap().take();
         match result {
-            ControlFlow::Break(Ok(())) => {}
-            ControlFlow::Break(Err(e)) => panic!("handler error: {e}"),
+            ControlFlow::Break(Ok(())) => {
+                assert_eq!(expected_error, None, "the handler should have failed")
+            }
+            ControlFlow::Break(Err(e)) => match expected_error {
+                Some(expected) => assert!(e.to_string().contains(&expected), "{e}"),
+                None => panic!("handler error: {e}"),
+            },
             // No handler took the update (e.g. free text outside a dialogue)
             ControlFlow::Continue(_) => eprintln!("[harness] update not handled"),
         }
+    }
+
+    /// Let the next `times` calls of `method` fail with `failure`.
+    pub fn fail_next(&self, method: &str, times: usize, failure: ApiFailure) {
+        self.failures
+            .lock()
+            .unwrap()
+            .planned
+            .extend(std::iter::repeat_n((method.to_string(), failure), times));
+    }
+
+    /// Methods of all calls refused so far. Refused calls are not in `calls`.
+    pub fn refused_calls(&self) -> Vec<String> {
+        self.failures.lock().unwrap().refused.clone()
+    }
+
+    /// The handler of the next update must fail with an error containing
+    /// `error`. Without this, every handler error fails the test.
+    pub fn expect_handler_error(&self, error: &str) {
+        *self.expected_error.lock().unwrap() = Some(error.to_string());
     }
 
     /// Send a text message (or command) from `user` in the private chat.

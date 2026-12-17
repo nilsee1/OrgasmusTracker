@@ -20,9 +20,10 @@ use crate::models::{
     MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
     MAX_SHOWN_PARTNERS,
 };
+use crate::telegram::RetryExt;
 use crate::utils::{
     format_detailed_summary, format_entries_list_text, format_statistics_text, generate_csv_export,
-    parse_german_datetime,
+    parse_german_datetime, truncate_text,
 };
 
 #[derive(BotCommands, Clone, Debug, PartialEq, Eq)]
@@ -158,7 +159,8 @@ pub type MyDialogue = teloxide::dispatching::dialogue::Dialogue<
 >;
 pub type HandlerResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-/// Helper to clear the previous inline keyboard from the chat if known.
+/// Helper to clear the previous inline keyboard from the chat if known. Only
+/// cosmetic, so failures are ignored and not retried.
 pub async fn clear_previous_keyboard(bot: &Bot, chat_id: ChatId, msg_id: Option<i32>) {
     if let Some(mid) = msg_id {
         let _ = bot
@@ -229,6 +231,7 @@ async fn edit_to_location_step(
 
     bot.edit_message_text(chat_id, message_id, prompt)
         .reply_markup(keyboard)
+        .with_retry()
         .await?;
 
     dialogue
@@ -275,6 +278,13 @@ pub const SELECTION_INACTIVE_ALERT: &str =
 /// pressed while the selection is active in a newer message.
 pub const SELECTION_STALE_MESSAGE_ALERT: &str =
     "⚠️ Diese Auswahl ist nicht mehr aktiv. Bitte nutze die aktuelle Nachricht.";
+
+/// Alert shown when "Einfach" or "Fertigstellen" is pressed but no entry is in
+/// progress, e.g. because the button was pressed twice or the confirmation of
+/// the saved entry could not be shown.
+pub const ENTRY_INACTIVE_ALERT: &str =
+    "⚠️ Dieser Eintrag ist nicht mehr aktiv. Vielleicht wurde er schon gespeichert: \
+    Schau mit /liste nach. Einen neuen startest du mit /orgasmus.";
 
 /// Return true if a callback comes from the message that currently holds the
 /// step's keyboard (`last_keyboard_msg_id` of the dialogue state).
@@ -640,9 +650,10 @@ pub fn format_typed_partners_reply(result: &TypedSelection) -> String {
 /// keywords form the options the selection refers to. Every other entry step
 /// keeps the draft's keywords as they are, so they stay `None` if the keyword
 /// step was never reached. States without a draft (including `State::DeleteConfirm`, whose
-/// IDs are never used here) yield an empty detailed draft.
-pub fn draft_for_finish(state: State, default_keywords: &[String]) -> DraftEntry {
-    match state {
+/// IDs are never used here) yield `None`: no entry is in progress, e.g. because it has
+/// been saved already, so nothing may be saved.
+pub fn draft_for_finish(state: State, default_keywords: &[String]) -> Option<DraftEntry> {
+    let draft = match state {
         State::Keywords {
             mut draft,
             custom_keywords,
@@ -670,12 +681,14 @@ pub fn draft_for_finish(state: State, default_keywords: &[String]) -> DraftEntry
         State::Start
         | State::ChooseType { .. }
         | State::DeleteConfirm { .. }
-        | State::AdminDeleteConfirm { .. } => DraftEntry {
-            r#type: "detailed".to_string(),
-            ..Default::default()
-        },
-    }
+        | State::AdminDeleteConfirm { .. } => return None,
+    };
+    Some(draft)
 }
+
+/// Maximum length (in characters) of an entry's partner names in the deletion
+/// prompt, so that a prompt with 10 entries fits into one Telegram message.
+const MAX_DELETE_PROMPT_PARTNER_LENGTH: usize = 200;
 
 /// Alert shown when "✅ Ja, endgültig löschen" is pressed but that message's
 /// deletion prompt is not the active one (anymore).
@@ -746,6 +759,7 @@ async fn edit_to_description_step(
 ) -> HandlerResult {
     bot.edit_message_text(chat_id, message_id, DESCRIPTION_PROMPT_TEXT)
         .reply_markup(get_description_keyboard())
+        .with_retry()
         .await?;
 
     dialogue
@@ -834,6 +848,7 @@ pub async fn handle_command(
             }
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
         }
         Command::Hilfe | Command::Help => {
@@ -858,6 +873,7 @@ pub async fn handle_command(
                 🔒 <i>Alle Daten werden lokal in deiner sicheren SQLite-Datenbank gespeichert.</i>";
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
         }
         Command::Orgasmus => {
@@ -865,6 +881,7 @@ pub async fn handle_command(
                 dialogue.exit().await?;
                 bot.send_message(msg.chat.id, PAUSED_NOTICE)
                     .parse_mode(ParseMode::Html)
+                    .with_retry()
                     .await?;
                 return Ok(());
             }
@@ -874,6 +891,7 @@ pub async fn handle_command(
                     "Möchtest du einen einfachen oder ausführlichen Orgasmus eintragen?",
                 )
                 .reply_markup(get_choose_type_keyboard())
+                .with_retry()
                 .await?;
             dialogue
                 .update(State::ChooseType {
@@ -888,11 +906,13 @@ pub async fn handle_command(
             if entries.is_empty() || !access.can_write() {
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
+                    .with_retry()
                     .await?;
             } else {
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
                     .reply_markup(get_liste_main_keyboard())
+                    .with_retry()
                     .await?;
             }
         }
@@ -903,6 +923,7 @@ pub async fn handle_command(
             let text = format_statistics_text(&stats, now.year());
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
         }
         Command::Export => {
@@ -914,7 +935,7 @@ pub async fn handle_command(
                     "ℹ️ <b>Keine Daten vorhanden.</b>\n\nEs wurden noch keine Einträge zum Exportieren gefunden.",
                 )
                 .parse_mode(ParseMode::Html)
-                .await?;
+                .with_retry().await?;
             } else {
                 let csv_bytes = generate_csv_export(&entries);
                 let now = chrono::Utc::now().with_timezone(&config.timezone);
@@ -929,12 +950,14 @@ pub async fn handle_command(
                 )
                 .caption(caption)
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
             }
         }
         Command::Abbrechen | Command::Cancel => {
             dialogue.exit().await?;
             bot.send_message(msg.chat.id, "❌ Vorgang abgebrochen.")
+                .with_retry()
                 .await?;
         }
         Command::Admin => {
@@ -946,6 +969,7 @@ pub async fn handle_command(
                     msg.chat.id,
                     "⛔ Dieser Befehl ist nur für Admins verfügbar.",
                 )
+                .with_retry()
                 .await?;
             }
         }
@@ -1027,26 +1051,6 @@ async fn persist_entry_and_log(
     Ok(timestamp)
 }
 
-/// Helper to persist draft entry to database and format summary.
-async fn persist_draft_and_send_summary(
-    bot: &Bot,
-    chat_id: ChatId,
-    user: Option<&teloxide::types::User>,
-    user_id: i64,
-    draft: &DraftEntry,
-    config: &Config,
-    db: &Database,
-) -> HandlerResult {
-    persist_entry_and_log(db, config, user, user_id, "detailed", Some(draft)).await?;
-
-    let summary = format_detailed_summary(draft);
-    bot.send_message(chat_id, summary)
-        .parse_mode(ParseMode::Html)
-        .await?;
-
-    Ok(())
-}
-
 /// Handle text message in State::DateTime.
 pub async fn handle_datetime_message(
     bot: Bot,
@@ -1073,6 +1077,7 @@ pub async fn handle_datetime_message(
             )
             .parse_mode(ParseMode::Html)
             .reply_markup(get_datetime_keyboard())
+            .with_retry()
             .await?;
 
         dialogue
@@ -1107,7 +1112,7 @@ pub async fn handle_datetime_message(
             )
             .parse_mode(ParseMode::Html)
             .reply_markup(get_datetime_keyboard())
-            .await?;
+            .with_retry().await?;
 
         dialogue
             .update(State::DateTime {
@@ -1127,6 +1132,7 @@ pub async fn handle_datetime_message(
             "👥 Warst du alleine oder mit einer anderen Person?",
         )
         .reply_markup(get_company_keyboard())
+        .with_retry()
         .await?;
 
     dialogue
@@ -1162,6 +1168,7 @@ pub async fn handle_partners_message(
         .send_message(msg.chat.id, format_typed_partners_reply(&typed))
         .parse_mode(ParseMode::Html)
         .reply_markup(get_partners_keyboard(&partners, &selected))
+        .with_retry()
         .await?;
 
     dialogue
@@ -1199,7 +1206,7 @@ pub async fn handle_location_message(
             )
             .parse_mode(ParseMode::Html)
             .reply_markup(get_location_keyboard(&suggestions))
-            .await?;
+            .with_retry().await?;
 
         dialogue
             .update(State::Location {
@@ -1222,6 +1229,7 @@ pub async fn handle_location_message(
             "⭐ Wie war die Qualität auf einer Skala von 1 bis 10 (10 = das Beste)?",
         )
         .reply_markup(get_quality_keyboard())
+        .with_retry()
         .await?;
 
     dialogue
@@ -1263,6 +1271,7 @@ pub async fn handle_keywords_message(
         .send_message(msg.chat.id, format_typed_keywords_reply(&typed))
         .parse_mode(ParseMode::Html)
         .reply_markup(get_keywords_keyboard(&options, &selected))
+        .with_retry()
         .await?;
 
     dialogue
@@ -1302,7 +1311,7 @@ pub async fn handle_description_message(
             )
             .parse_mode(ParseMode::Html)
             .reply_markup(get_description_keyboard())
-            .await?;
+            .with_retry().await?;
 
         dialogue
             .update(State::Description {
@@ -1318,18 +1327,35 @@ pub async fn handle_description_message(
 
     let user = msg.from.as_ref();
     let user_id = user.map(|u| u.id.0 as i64).unwrap_or(0);
-    persist_draft_and_send_summary(
-        &bot,
-        msg.chat.id,
+    persist_entry_and_log(
+        &db,
+        &config,
         user,
         user_id,
-        &updated_draft,
-        &config,
-        &db,
+        "detailed",
+        Some(&updated_draft),
     )
     .await?;
+    // Leave the dialogue before confirming: if the confirmation fails, the
+    // next message must not save the entry again.
     dialogue.exit().await?;
 
+    bot.send_message(msg.chat.id, format_detailed_summary(&updated_draft))
+        .parse_mode(ParseMode::Html)
+        .with_retry()
+        .await?;
+
+    Ok(())
+}
+
+/// Answer "Einfach" or "Fertigstellen" pressed while no entry is in progress
+/// with `ENTRY_INACTIVE_ALERT`.
+async fn answer_inactive_entry(bot: &Bot, q: &CallbackQuery) -> HandlerResult {
+    bot.answer_callback_query(q.id.clone())
+        .text(ENTRY_INACTIVE_ALERT)
+        .show_alert(true)
+        .with_retry()
+        .await?;
     Ok(())
 }
 
@@ -1339,12 +1365,13 @@ async fn answer_inactive_selection(bot: &Bot, q: &CallbackQuery) -> HandlerResul
     bot.answer_callback_query(q.id.clone())
         .text(SELECTION_INACTIVE_ALERT)
         .show_alert(true)
+        .with_retry()
         .await?;
     Ok(())
 }
 
-/// If a keyword or partner callback does not come from the message holding
-/// the active selection (`state_msg_id`), answer it with
+/// If a selection callback does not come from the message holding the active
+/// selection (`state_msg_id`), answer it with
 /// `SELECTION_STALE_MESSAGE_ALERT` and return true; the caller then ignores it.
 async fn reject_stale_selection(
     bot: &Bot,
@@ -1365,6 +1392,7 @@ async fn reject_stale_selection(
     bot.answer_callback_query(q.id.clone())
         .text(SELECTION_STALE_MESSAGE_ALERT)
         .show_alert(true)
+        .with_retry()
         .await?;
     Ok(true)
 }
@@ -1392,18 +1420,21 @@ pub async fn handle_callback_query(
 
     // 1. Navigation Cancel
     if data == ACTION_CANCEL {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         dialogue.exit().await?;
         bot.edit_message_text(chat_id, message_id, "❌ Eintrag abgebrochen.")
+            .with_retry()
             .await?;
         return Ok(());
     }
 
     // 2. Navigation Finish
     if data == ACTION_FINISH {
-        bot.answer_callback_query(q.id.clone()).await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
-        let draft = draft_for_finish(current_state, &config.keywords);
+        let Some(draft) = draft_for_finish(current_state, &config.keywords) else {
+            return answer_inactive_entry(&bot, &q).await;
+        };
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
 
         persist_entry_and_log(
             &db,
@@ -1419,13 +1450,23 @@ pub async fn handle_callback_query(
         dialogue.exit().await?;
         bot.edit_message_text(chat_id, message_id, summary)
             .parse_mode(ParseMode::Html)
+            .with_retry()
             .await?;
         return Ok(());
     }
 
     // 3. Choose Type: Simple
     if data == TYPE_SIMPLE {
-        bot.answer_callback_query(q.id.clone()).await?;
+        let State::ChooseType {
+            last_keyboard_msg_id,
+        } = dialogue.get().await?.unwrap_or_default()
+        else {
+            return answer_inactive_entry(&bot, &q).await;
+        };
+        if reject_stale_selection(&bot, &q, data, last_keyboard_msg_id, message_id.0).await? {
+            return Ok(());
+        }
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let timestamp =
             persist_entry_and_log(&db, &config, Some(&q.from), user_id, "simple", None).await?;
 
@@ -1437,13 +1478,14 @@ pub async fn handle_callback_query(
         );
         bot.edit_message_text(chat_id, message_id, text)
             .parse_mode(ParseMode::Html)
+            .with_retry()
             .await?;
         return Ok(());
     }
 
     // 4. Choose Type: Detailed
     if data == TYPE_DETAILED {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let now = chrono::Utc::now().with_timezone(&config.timezone);
         let draft = DraftEntry {
             r#type: "detailed".to_string(),
@@ -1460,6 +1502,7 @@ pub async fn handle_callback_query(
         bot.edit_message_text(chat_id, message_id, text)
             .parse_mode(ParseMode::Html)
             .reply_markup(get_datetime_keyboard())
+            .with_retry()
             .await?;
 
         dialogue
@@ -1473,7 +1516,7 @@ pub async fn handle_callback_query(
 
     // 5. DateTime: Now
     if data == TIME_NOW {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let mut draft = match current_state {
             State::DateTime { draft, .. } => draft,
@@ -1492,6 +1535,7 @@ pub async fn handle_callback_query(
             "👥 Warst du alleine oder mit einer anderen Person?",
         )
         .reply_markup(get_company_keyboard())
+        .with_retry()
         .await?;
 
         dialogue
@@ -1505,7 +1549,7 @@ pub async fn handle_callback_query(
 
     // 6. Company: Alone
     if data == COMPANY_ALONE {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let mut draft = match current_state {
             State::Company { draft, .. } => draft,
@@ -1524,7 +1568,7 @@ pub async fn handle_callback_query(
 
     // 7. Location: Manual free-text entry requested
     if data == LOCATION_MANUAL {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let draft = match current_state {
             State::Location { draft, .. } => draft,
@@ -1536,6 +1580,7 @@ pub async fn handle_callback_query(
 
         bot.edit_message_text(chat_id, message_id, get_location_prompt_text(&[]))
             .reply_markup(get_location_keyboard(&[]))
+            .with_retry()
             .await?;
 
         dialogue
@@ -1550,7 +1595,7 @@ pub async fn handle_callback_query(
 
     // 8. Location suggestion selected
     if data.starts_with(LOCATION_PREFIX) {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let (mut draft, suggestions) = match current_state {
             State::Location {
@@ -1574,6 +1619,7 @@ pub async fn handle_callback_query(
                 "⭐ Wie war die Qualität auf einer Skala von 1 bis 10 (10 = das Beste)?",
             )
             .reply_markup(get_quality_keyboard())
+            .with_retry()
             .await?;
 
             dialogue
@@ -1590,7 +1636,7 @@ pub async fn handle_callback_query(
 
     // 9. Company: Partner -> multi-select of persons
     if data == COMPANY_PARTNER {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let mut draft = match current_state {
             State::Company { draft, .. } => draft,
@@ -1607,6 +1653,7 @@ pub async fn handle_callback_query(
 
         bot.edit_message_text(chat_id, message_id, prompt)
             .reply_markup(keyboard)
+            .with_retry()
             .await?;
 
         dialogue
@@ -1636,7 +1683,7 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
 
         let Some(idx) = parse_partner_toggle_index(data, partners.len()) else {
             log::warn!("Partner toggle callback out of bounds: {}", data);
@@ -1649,6 +1696,7 @@ pub async fn handle_callback_query(
 
         bot.edit_message_reply_markup(chat_id, message_id)
             .reply_markup(get_partners_keyboard(&partners, &selected))
+            .with_retry()
             .await?;
 
         dialogue
@@ -1678,7 +1726,7 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         draft.partners = selected_partners(&partners, &selected);
 
         return edit_to_location_step(&bot, chat_id, message_id, &dialogue, &db, user_id, draft)
@@ -1687,7 +1735,7 @@ pub async fn handle_callback_query(
 
     // 12. Quality Rating
     if let Some(quality_str) = data.strip_prefix(QUALITY_PREFIX) {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         if let Ok(quality_val) = quality_str.parse::<i64>() {
             let current_state = dialogue.get().await?.unwrap_or_default();
             let mut draft = match current_state {
@@ -1722,6 +1770,7 @@ pub async fn handle_callback_query(
 
             bot.edit_message_text(chat_id, message_id, prompt)
                 .reply_markup(keyboard)
+                .with_retry()
                 .await?;
 
             dialogue.update(next_state).await?;
@@ -1745,7 +1794,7 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
 
         let options = keyword_options(&config.keywords, &custom_keywords);
         let Some(idx) = parse_keyword_toggle_index(data, options.len()) else {
@@ -1759,6 +1808,7 @@ pub async fn handle_callback_query(
 
         bot.edit_message_reply_markup(chat_id, message_id)
             .reply_markup(get_keywords_keyboard(&options, &selected))
+            .with_retry()
             .await?;
 
         dialogue
@@ -1788,7 +1838,7 @@ pub async fn handle_callback_query(
             return Ok(());
         }
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let options = keyword_options(&config.keywords, &custom_keywords);
         draft.keywords = Some(selected_keywords(&options, &selected));
 
@@ -1799,7 +1849,7 @@ pub async fn handle_callback_query(
     // List & Deletion Handlers
     // =========================================================================
     if data == LIST_DELETE_MODE {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let current_state = dialogue.get().await?.unwrap_or_default();
         let entries = db.get_last_entries(user_id, 10).await?;
 
@@ -1813,6 +1863,7 @@ pub async fn handle_callback_query(
         if entries.is_empty() {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
             return Ok(());
         }
@@ -1825,13 +1876,14 @@ pub async fn handle_callback_query(
         bot.edit_message_text(chat_id, message_id, prompt)
             .parse_mode(ParseMode::Html)
             .reply_markup(get_liste_delete_select_keyboard(&entries, &selected))
+            .with_retry()
             .await?;
         return Ok(());
     }
 
     if let Some(entry_id_str) = data.strip_prefix(LIST_TOGGLE_PREFIX) {
         if let Ok(entry_id) = entry_id_str.parse::<i64>() {
-            bot.answer_callback_query(q.id.clone()).await?;
+            bot.answer_callback_query(q.id.clone()).with_retry().await?;
             let entries = db.get_last_entries(user_id, 10).await?;
 
             // Extract currently selected from the keyboard markup
@@ -1868,6 +1920,7 @@ pub async fn handle_callback_query(
 
             bot.edit_message_reply_markup(chat_id, message_id)
                 .reply_markup(get_liste_delete_select_keyboard(&entries, &selected))
+                .with_retry()
                 .await?;
         }
         return Ok(());
@@ -1899,11 +1952,12 @@ pub async fn handle_callback_query(
             bot.answer_callback_query(q.id.clone())
                 .text("Bitte wähle mindestens einen Eintrag aus.")
                 .show_alert(true)
+                .with_retry()
                 .await?;
             return Ok(());
         }
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let to_delete: Vec<&Entry> = entries
             .iter()
             .filter(|e| selected.contains(&e.id))
@@ -1913,6 +1967,7 @@ pub async fn handle_callback_query(
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
                 .parse_mode(ParseMode::Html)
                 .reply_markup(get_liste_main_keyboard())
+                .with_retry()
                 .await?;
             return Ok(());
         }
@@ -1935,7 +1990,8 @@ pub async fn handle_callback_query(
             };
             let mut extra = String::new();
             if let Some(partner) = &e.partner_name {
-                extra = format!(" (mit {})", html_escape::encode_text(partner));
+                let partner = truncate_text(partner, MAX_DELETE_PROMPT_PARTNER_LENGTH);
+                extra = format!(" (mit {})", html_escape::encode_text(&partner));
             } else if let Some(company) = &e.company {
                 extra = format!(" ({})", html_escape::encode_text(company));
             }
@@ -1961,6 +2017,7 @@ pub async fn handle_callback_query(
         bot.edit_message_text(chat_id, message_id, lines.join("\n"))
             .parse_mode(ParseMode::Html)
             .reply_markup(get_liste_delete_confirm_keyboard())
+            .with_retry()
             .await?;
 
         dialogue
@@ -1985,11 +2042,12 @@ pub async fn handle_callback_query(
             bot.answer_callback_query(q.id.clone())
                 .text(DELETE_CONFIRM_INACTIVE_ALERT)
                 .show_alert(true)
+                .with_retry()
                 .await?;
             return Ok(());
         };
 
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         let deleted_count = db.delete_entries(ids, user_id).await?;
         dialogue.exit().await?;
 
@@ -1997,6 +2055,7 @@ pub async fn handle_callback_query(
         if remaining_entries.is_empty() {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
         } else {
             let new_text = format!(
@@ -2007,13 +2066,14 @@ pub async fn handle_callback_query(
             bot.edit_message_text(chat_id, message_id, new_text)
                 .parse_mode(ParseMode::Html)
                 .reply_markup(get_liste_main_keyboard())
+                .with_retry()
                 .await?;
         }
         return Ok(());
     }
 
     if data == LIST_DELETE_CANCEL {
-        bot.answer_callback_query(q.id.clone()).await?;
+        bot.answer_callback_query(q.id.clone()).with_retry().await?;
         // A cancelled deletion prompt must not stay executable; an entry draft
         // in progress is left alone.
         if matches!(
@@ -2026,17 +2086,19 @@ pub async fn handle_callback_query(
         if entries.is_empty() {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
                 .parse_mode(ParseMode::Html)
+                .with_retry()
                 .await?;
         } else {
             bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
                 .parse_mode(ParseMode::Html)
                 .reply_markup(get_liste_main_keyboard())
+                .with_retry()
                 .await?;
         }
         return Ok(());
     }
 
-    bot.answer_callback_query(q.id).await?;
+    bot.answer_callback_query(q.id).with_retry().await?;
     Ok(())
 }
 

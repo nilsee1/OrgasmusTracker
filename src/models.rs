@@ -18,6 +18,14 @@ pub const MAX_LOCATION_LENGTH: usize = 100;
 /// Maximum allowed length for description notes.
 pub const MAX_DESCRIPTION_LENGTH: usize = 300;
 
+/// Telegram's maximum length of a message: UTF-16 code units of the visible
+/// text, so HTML tags do not count.
+pub const MAX_MESSAGE_LENGTH: usize = 4096;
+
+/// Maximum visible length of the `/liste` text. The rest of the message is
+/// reserved for the prompt or notice that the deletion steps add to the list.
+pub const MAX_LIST_TEXT_LENGTH: usize = MAX_MESSAGE_LENGTH - 196;
+
 /// Maximum number of default keywords (from `KEYWORDS` in the configuration)
 /// offered in the keyword selection step.
 pub const MAX_DEFAULT_KEYWORDS: usize = 5;
