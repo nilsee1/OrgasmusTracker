@@ -412,7 +412,8 @@ impl Database {
     }
 
     /// Admin overview of all users with one of `statuses`: profile, status,
-    /// number of entries and timestamp of the latest entry. Sorted by name.
+    /// number of entries and timestamp of the latest entry. Sorted by number
+    /// of entries (most first), then by name.
     pub async fn list_user_overviews(
         &self,
         statuses: &[UserStatus],
@@ -429,7 +430,8 @@ impl Database {
             LEFT JOIN entries e ON e.user_id = u.user_id
             WHERE u.status IN ({})
             GROUP BY u.user_id
-            ORDER BY LOWER(COALESCE(u.first_name, u.username, '')) ASC, u.user_id ASC;
+            ORDER BY entry_count DESC,
+                     LOWER(COALESCE(u.first_name, u.username, '')) ASC, u.user_id ASC;
             "#,
             placeholders
         );
