@@ -120,10 +120,18 @@ impl AdminAction {
 // Texts
 // =============================================================================
 
-pub const ACCESS_PROMPT_TEXT: &str = "🔒 <b>Dieser Bot ist privat.</b>\n\n\
-    Du bist noch nicht freigeschaltet. Du kannst beim Admin eine Freischaltung \
-    anfragen. Dabei werden dein Telegram-Name und dein Username an den Admin \
-    übermittelt.";
+/// Prompt for a user who has never requested access. Shows the user's own
+/// Telegram ID, e.g. to look it up for `ALLOWED_USER_IDS`.
+pub fn access_prompt_text(user_id: i64) -> String {
+    format!(
+        "🔒 <b>Dieser Bot ist privat.</b>\n\n\
+        Du bist noch nicht freigeschaltet. Du kannst beim Admin eine Freischaltung \
+        anfragen. Dabei werden dein Telegram-Name und dein Username an den Admin \
+        übermittelt.\n\n\
+        Deine Telegram-ID: <code>{}</code>",
+        user_id
+    )
+}
 
 pub const ACCESS_REQUEST_SENT_TEXT: &str = "📨 <b>Anfrage gesendet!</b>\n\n\
     Deine Anfrage auf Freischaltung wurde an den Admin geschickt. Du bekommst \
@@ -580,7 +588,8 @@ pub async fn handle_unauthorized_message(bot: Bot, msg: Message, access: Access)
                 .await?;
         }
         _ => {
-            bot.send_message(msg.chat.id, ACCESS_PROMPT_TEXT)
+            let user_id = msg.from.as_ref().map(|u| u.id.0 as i64).unwrap_or_default();
+            bot.send_message(msg.chat.id, access_prompt_text(user_id))
                 .parse_mode(ParseMode::Html)
                 .reply_markup(access_request_keyboard())
                 .await?;

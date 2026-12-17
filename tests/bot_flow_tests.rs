@@ -69,6 +69,7 @@ async fn unknown_user_is_offered_an_access_request_and_has_no_access() {
     let mark = h.mark();
     h.send_text(&user, "/start").await;
     assert!(h.sent_since_contains(mark, user.id, "Dieser Bot ist privat"));
+    assert!(h.sent_since_contains(mark, user.id, "Deine Telegram-ID: <code>2001</code>"));
     assert!(h.find_button(user.id, "Freischaltung anfragen").is_some());
     // Nothing is stored before the request is sent
     assert_eq!(h.status_of(user.id).await, None);
