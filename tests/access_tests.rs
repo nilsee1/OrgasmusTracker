@@ -368,24 +368,44 @@ async fn overview_contains_only_count_and_last_entry() {
 }
 
 #[tokio::test]
-async fn overview_is_sorted_by_name_case_insensitively() {
+async fn overview_is_sorted_by_entry_count_then_name() {
     let (db, _f) = create_db().await;
-    for (id, name) in [(1, "zora"), (2, "Anna"), (3, "berta")] {
+    // 10 vs. 2 entries: the count is compared as a number, not as text
+    for (id, name, entries) in [
+        (1, "zora", 0),
+        (2, "Anna", 0),
+        (3, "berta", 0),
+        (4, "Carl", 2),
+        (5, "Xaver", 10),
+        (6, "dora", 2),
+    ] {
         db.create_access_request(id, &profile(name, None))
             .await
             .unwrap();
         db.change_user_status(id, &[UserStatus::Pending], UserStatus::Approved)
             .await
             .unwrap();
+        for day in 1..=entries {
+            add_entry(&db, id, &format!("2026-12-{:02} 10:00", day)).await;
+        }
     }
+    // The status does not matter for the order
+    db.change_user_status(5, &[UserStatus::Approved], UserStatus::Paused)
+        .await
+        .unwrap();
+
     let names: Vec<String> = db
-        .list_user_overviews(&[UserStatus::Approved])
+        .list_user_overviews(UserListKind::Users.statuses())
         .await
         .unwrap()
         .into_iter()
         .map(|u| u.profile.display_name())
         .collect();
-    assert_eq!(names, vec!["Anna", "berta", "zora"]);
+    // Most entries first; same count: by name, ignoring case
+    assert_eq!(
+        names,
+        vec!["Xaver", "Carl", "dora", "Anna", "berta", "zora"]
+    );
 }
 
 #[tokio::test]

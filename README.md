@@ -345,7 +345,7 @@ Haben zwei Admins dieselbe Anfrage offen, gilt die erste Entscheidung; der zweit
 [👥 Nutzerliste] [📨 Offene Anfragen (1)] [❌ Schließen]
 ```
 
-- **👥 Nutzerliste:** alle aktiven, pausierten und abgelehnten Nutzer (Admins mit 👑), alphabetisch, 8 pro Seite (◀️/▶️ zum Blättern). Je Nutzer: **Telegram-Name, Username, Status, Anzahl der Einträge und Zeitpunkt des letzten Eintrags.** Mehr sieht ein Admin von anderen Nutzern nicht: keine Orte, Personen, Stichworte, Qualität, Notizen oder Statistiken.
+- **👥 Nutzerliste:** alle aktiven, pausierten und abgelehnten Nutzer (Admins mit 👑), sortiert nach Anzahl der Einträge (meiste zuerst, bei Gleichstand alphabetisch), 8 pro Seite (◀️/▶️ zum Blättern). Je Nutzer: **Telegram-Name, Username, Status, Anzahl der Einträge und Zeitpunkt des letzten Eintrags.** Mehr sieht ein Admin von anderen Nutzern nicht: keine Orte, Personen, Stichworte, Qualität, Notizen oder Statistiken.
 - **📨 Offene Anfragen:** die noch nicht entschiedenen Anfragen.
 - Ein Tipp auf einen Nutzer öffnet seine **Detailansicht** mit den passenden Aktionen:
 
