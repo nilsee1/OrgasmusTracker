@@ -4,7 +4,7 @@ Ein privater Telegram-Bot in **Rust** zur Erfassung und Auswertung persönlicher
 
 Technische Basis: **teloxide 0.17** (Telegram-Framework mit Dialog-Zustandsmaschine), **Tokio** (asynchrone Laufzeit), **SQLx** (SQLite mit WAL-Modus und Foreign Keys), **Docker** (Multi-Stage-Build, Non-Root-Container) und eine **GitHub-Actions**-Pipeline, die Tests ausführt und das Image in der **GitHub Container Registry** (`ghcr.io`) veröffentlicht.
 
-Aktuelle Version: **1.5.1** (siehe [Versionshistorie](#-versionshistorie)).
+Aktuelle Version: **1.5.2** (siehe [Versionshistorie](#-versionshistorie)).
 
 ---
 
@@ -253,6 +253,8 @@ Ein Eintrag ist immer „ausführlich“, sobald „📝 Ausführlich“ gewähl
    🏷️ Stichworte: Entspannt, Spontan
    📝 Notiz: Schön
 ```
+
+Eine Telegram-Nachricht darf höchstens 4096 Zeichen lang sein. Wird die Liste länger (z.B. durch zehn lange Notizen), kürzt der Bot die längsten Angaben so weit wie nötig mit „…“ und weist darunter darauf hin. Gespeichert bleibt alles vollständig; `/export` enthält die ungekürzten Texte.
 
 **Einträge löschen:**
 
@@ -661,6 +663,7 @@ ORDER BY anzahl DESC;
 | `src/keyboards.rs` | Alle Inline-Keyboards und Callback-Kennungen. |
 | `src/database.rs` | SQLite-Zugriff: Schema, Migrationen, Speichern, Löschen, Vorschläge, Statistiken. |
 | `src/models.rs` | Datentypen (`Entry`, `NewEntry`, `DraftEntry`, Statistik-Typen) und Grenzwerte. |
+| `src/telegram.rs` | Senden mit Wiederholung (`with_retry`), wenn Telegram wegen zu vieler Anfragen ablehnt. |
 | `src/utils.rs` | Datums-Parsing und alle Textformate (Zusammenfassung, Liste, Statistik, CSV). |
 | `src/lib.rs` | Bindet die Module als Bibliothek ein (für die Tests). |
 
@@ -692,6 +695,10 @@ Jeder Zustand mit Keyboard merkt sich die ID der Nachricht, die das aktuelle Key
 4. **Ohne Lesezugriff** (unbekannt, offen, abgelehnt) gibt es nur den Freischaltungs-Ablauf.
 5. **Verarbeiten:** Admin-Buttons gehen in den Adminbereich, der die Admin-Rolle noch einmal prüft. Pausierte Nutzer erreichen Befehle (nur lesend), alle anderen Buttons und Dialog-Nachrichten werden abgewiesen. Sonst haben Befehle Vorrang, und der Dialog-Zustand entscheidet, welcher Handler eine Textnachricht bekommt; Buttons laufen über `handle_callback_query`.
 6. Zusätzlich gibt es einen Zweig für `my_chat_member`-Updates (Bot wurde einer Gruppe hinzugefügt).
+
+**Telegram-Limit:** Lehnt Telegram eine Anfrage mit „429 Too Many Requests“ ab, wartet der Bot so lange wie verlangt und sendet sie erneut (bis zu 3-mal, zusammen höchstens 30 Sekunden). Andere Fehler werden nicht wiederholt, weil die Anfrage dann schon ausgeführt sein könnte. Antworten an Nutzer ohne Zugriff werden ebenfalls nicht wiederholt, damit Fremde den Bot nicht ausbremsen können.
+
+**Kein doppeltes Speichern:** Nach dem Speichern wird der Dialog beendet, bevor die Bestätigung gesendet wird. Ein zweiter Klick auf „Einfach“ oder „Fertigstellen“ speichert deshalb nichts mehr, auch wenn die Bestätigung nicht ankam.
 
 ---
 
@@ -731,16 +738,16 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **221 Tests** in sechs Dateien:
+Die Testsuite umfasst **232 Tests** in sechs Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
 | `tests/config_and_keyboards_tests.rs` | 27 | Konfiguration (`KEYWORDS`, `ALLOWED_USER_IDS`, Zeitzone, Commit-SHA) und Aufbau aller Keyboards |
 | `tests/database_tests.rs` | 61 | Speichern, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
-| `tests/handler_tests.rs` | 61 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz |
-| `tests/utils_tests.rs` | 32 | Datums-Parsing, Zusammenfassung, Liste, Statistik-Text, CSV |
+| `tests/handler_tests.rs` | 62 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz |
+| `tests/utils_tests.rs` | 36 | Datums-Parsing, Zusammenfassung, Liste (auch Kürzen auf die maximale Nachrichtenlänge), Statistik-Text, CSV |
 | `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
-| `tests/bot_flow_tests.rs` | 20 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Migration einer v1.4-Datenbank |
+| `tests/bot_flow_tests.rs` | 26 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, Migration einer v1.4-Datenbank |
 
 Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht. Die End-to-End-Tests (`tests/common/mod.rs`) starten einen lokalen HTTP-Mock-Server (`wiremock`) als Bot-API, schicken Nachrichten und Button-Klicks als verschiedene Nutzer und prüfen, was der Bot an wen geschickt hat. Buttons werden dabei wie in Telegram nur gedrückt, wenn der Bot sie gerade anzeigt; für Angriffsszenarien gibt es zusätzlich gefälschte Callback-Daten.
 
@@ -802,6 +809,12 @@ Gewollt: Der Bot funktioniert nur im privaten Chat.
 **Ein Button meldet „⚠️ Diese Auswahl ist nicht mehr aktiv“.**
 Der Button gehört zu einer älteren Nachricht. Die neueste Nachricht verwenden oder mit `/orgasmus` neu beginnen. Nach einem Neustart des Bots sind alle laufenden Dialoge beendet.
 
+**Ein Button meldet „⚠️ Dieser Eintrag ist nicht mehr aktiv“.**
+Der Eintrag wurde schon gespeichert (z.B. bei einem Doppelklick oder wenn die Bestätigung nicht ankam), oder der Bot wurde zwischendurch neu gestartet. Mit `/liste` nachsehen und bei Bedarf mit `/orgasmus` neu beginnen.
+
+**Im Log steht „Telegram-Limit erreicht“.**
+Der Bot hat in kurzer Zeit zu viele Anfragen gesendet. Er wartet und versucht es selbst noch einmal; es ist nichts zu tun.
+
 **Mein angefangener Eintrag ist nach einem Update weg.**
 Laufende Dialoge liegen nur im Arbeitsspeicher. Gespeicherte Einträge bleiben erhalten.
 
@@ -826,6 +839,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
+| **1.5.2** | 17.12.2026 | **Telegram-Limits:** `/liste` antwortet auch bei vielen langen Angaben (sie werden gekürzt, bisher blieb die Antwort aus). Lehnt Telegram wegen zu vieler Anfragen ab, sendet der Bot nach der Wartezeit erneut. Ein Eintrag wird nicht mehr doppelt gespeichert, wenn die Bestätigung nicht ankam oder der Button zweimal gedrückt wurde. |
 | **1.5.1** | 17.12.2026 | **Nutzerliste im Adminbereich nach Anzahl der Einträge sortiert:** meiste zuerst, bei Gleichstand alphabetisch. |
 | **1.5.0** | 17.12.2026 | **Mehrere Nutzer und Adminbereich:** `ALLOWED_USER_IDS` sind jetzt Admins; neue Nutzer fragen ihre Freischaltung im Bot an (Annehmen/Ablehnen, abgelehnt = keine neue Anfrage). `/admin` mit Nutzerliste (nur Name, Username, Anzahl, letzter Eintrag), offenen Anfragen, Pausemodus (nur lesen, nichts wird gelöscht) und Löschen aller Daten eines Nutzers nach doppelter Bestätigung. Neue Tabelle `users`; bestehende Daten bleiben ihren Nutzern zugeordnet. End-to-End-Tests gegen eine simulierte Telegram-API. |
 | **1.4.0** | 13.12.2026 | **Mehrere Personen pro Eintrag:** Personen-Mehrfachauswahl nach „Mit anderer Person“, neue Namen per Nachricht, Tabelle `entry_partners` mit automatischem Nachtrag, „Top Partner“ zählt jede Person einzeln. |

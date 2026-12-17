@@ -1,7 +1,10 @@
 //! Helper utilities for date parsing, formatting, and HTML message construction.
 
+use std::borrow::Cow;
+
 use crate::models::{
-    DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH, PARTNER_SEPARATOR,
+    DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH,
+    MAX_LIST_TEXT_LENGTH, PARTNER_SEPARATOR,
 };
 use chrono::NaiveDateTime;
 
@@ -153,12 +156,80 @@ pub fn format_detailed_summary(draft: &DraftEntry) -> String {
     lines.join("\n")
 }
 
+/// Shorten `text` to at most `max_chars` characters plus "…". Use it before
+/// HTML escaping, so that no escape sequence is cut in half.
+pub fn truncate_text(text: &str, max_chars: usize) -> Cow<'_, str> {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => Cow::Owned(format!("{}…", &text[..end])),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// Length of an HTML message as Telegram counts it: UTF-16 code units of the
+/// visible text, without tags and with resolved entities.
+pub fn visible_message_length(html: &str) -> usize {
+    let mut in_tag = false;
+    let visible: String = html
+        .chars()
+        .filter(|&c| match c {
+            '<' => {
+                in_tag = true;
+                false
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                false
+            }
+            _ => !in_tag,
+        })
+        .collect();
+    html_escape::decode_html_entities(&visible)
+        .encode_utf16()
+        .count()
+}
+
 /// Format the list of entries into HTML for the /liste command.
+///
+/// If the list would be longer than `MAX_LIST_TEXT_LENGTH`, the longest
+/// partner names, locations, keywords and notes are shortened just enough to
+/// fit, and a hint is added. This always succeeds for the 10 entries of
+/// /liste.
 pub fn format_entries_list_text(entries: &[Entry]) -> String {
     if entries.is_empty() {
         return "ℹ️ <b>Bisher sind noch keine Einträge vorhanden.</b>\n\nNutze /orgasmus, um deinen ersten Eintrag zu erstellen.".to_string();
     }
 
+    let full = render_entries_list(entries, None);
+    if visible_message_length(&full) <= MAX_LIST_TEXT_LENGTH {
+        return full;
+    }
+
+    // Find the largest field length that fits: `fits` does, `too_long` does not
+    let mut fits = 0;
+    let mut too_long = entries
+        .iter()
+        .flat_map(|e| [&e.partner_name, &e.location, &e.keywords, &e.description])
+        .flatten()
+        .map(|field| field.chars().count())
+        .max()
+        .unwrap_or(0);
+    while too_long - fits > 1 {
+        let middle = fits + (too_long - fits) / 2;
+        let text = render_entries_list(entries, Some(middle));
+        if visible_message_length(&text) <= MAX_LIST_TEXT_LENGTH {
+            fits = middle;
+        } else {
+            too_long = middle;
+        }
+    }
+    render_entries_list(entries, Some(fits))
+}
+
+/// Render the list for `format_entries_list_text`. With `max_field_length`,
+/// longer partner names, locations, keywords and notes are cut to that many
+/// characters and a hint is added at the end.
+fn render_entries_list(entries: &[Entry], max_field_length: Option<usize>) -> String {
+    let max_length = max_field_length.unwrap_or(usize::MAX);
     let count = entries.len();
     let mut blocks = vec![format!("📊 <b>Deine letzten {} Einträge:</b>\n", count)];
 
@@ -183,7 +254,7 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
                     if let Some(partner) = &entry.partner_name {
                         block_lines.push(format!(
                             "   👥 Begleitung: Mit {}",
-                            html_escape::encode_text(partner)
+                            html_escape::encode_text(&truncate_text(partner, max_length))
                         ));
                     } else {
                         block_lines.push("   👥 Begleitung: Mit anderer Person".to_string());
@@ -197,7 +268,10 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
             }
 
             if let Some(loc) = &entry.location {
-                block_lines.push(format!("   📍 Ort: {}", html_escape::encode_text(loc)));
+                block_lines.push(format!(
+                    "   📍 Ort: {}",
+                    html_escape::encode_text(&truncate_text(loc, max_length))
+                ));
             }
 
             if let Some(quality) = entry.quality {
@@ -207,17 +281,12 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
             if let Some(keywords) = entry.keywords.as_deref().filter(|k| !k.trim().is_empty()) {
                 block_lines.push(format!(
                     "   🏷️ Stichworte: {}",
-                    html_escape::encode_text(keywords)
+                    html_escape::encode_text(&truncate_text(keywords, max_length))
                 ));
             }
 
             if let Some(desc) = &entry.description {
-                let formatted_desc = if desc.chars().count() > MAX_DESCRIPTION_LENGTH {
-                    let prefix: String = desc.chars().take(MAX_DESCRIPTION_LENGTH).collect();
-                    format!("{}…", prefix)
-                } else {
-                    desc.clone()
-                };
+                let formatted_desc = truncate_text(desc, max_length.min(MAX_DESCRIPTION_LENGTH));
                 block_lines.push(format!(
                     "   📝 Notiz: {}",
                     html_escape::encode_text(&formatted_desc)
@@ -226,6 +295,12 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
         }
 
         blocks.push(block_lines.join("\n"));
+    }
+
+    if max_field_length.is_some() {
+        blocks.push(
+            "<i>✂️ Lange Angaben sind gekürzt. Vollständig stehen sie im /export.</i>".to_string(),
+        );
     }
 
     blocks.join("\n\n")

@@ -33,6 +33,7 @@ use crate::handlers::{
     handle_non_private_callback, handle_non_private_message, handle_partners_message,
     is_allowed_chat_type, is_callback_from_allowed_chat, Command, State,
 };
+use crate::telegram::RetryExt;
 
 pub type HandlerError = Box<dyn std::error::Error + Send + Sync>;
 pub type UpdateHandler = teloxide::dispatching::UpdateHandler<HandlerError>;
@@ -218,7 +219,7 @@ pub fn admin_commands() -> Vec<BotCommand> {
 /// Register the command menus: the user commands for everyone, and in each
 /// admin's private chat additionally /admin.
 pub async fn register_commands(bot: &Bot, config: &Config) {
-    if let Err(e) = bot.set_my_commands(user_commands()).await {
+    if let Err(e) = bot.set_my_commands(user_commands()).with_retry().await {
         log::warn!("Konnte Bot-Befehle nicht registrieren: {}", e);
         return;
     }
@@ -230,6 +231,7 @@ pub async fn register_commands(bot: &Bot, config: &Config) {
             .scope(BotCommandScope::Chat {
                 chat_id: Recipient::Id(ChatId(admin_id)),
             })
+            .with_retry()
             .await
         {
             log::warn!(
