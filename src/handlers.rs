@@ -11,6 +11,7 @@ use teloxide::types::{
 };
 use teloxide::utils::command::BotCommands;
 
+use crate::access::Access;
 use crate::config::Config;
 use crate::database::Database;
 use crate::keyboards::*;
@@ -39,6 +40,7 @@ pub enum Command {
     Export,
     Abbrechen,
     Cancel,
+    Admin,
 }
 
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -94,6 +96,13 @@ pub enum State {
         ids: Vec<i64>,
         last_keyboard_msg_id: Option<i32>,
     },
+    /// The final confirmation for deleting all data of `target_user_id` is
+    /// shown in message `last_keyboard_msg_id` of an admin. Only this exact
+    /// message can execute the deletion. Not an entry draft.
+    AdminDeleteConfirm {
+        target_user_id: i64,
+        last_keyboard_msg_id: Option<i32>,
+    },
 }
 
 impl State {
@@ -131,6 +140,10 @@ impl State {
                 ..
             }
             | State::DeleteConfirm {
+                last_keyboard_msg_id,
+                ..
+            }
+            | State::AdminDeleteConfirm {
                 last_keyboard_msg_id,
                 ..
             } => *last_keyboard_msg_id,
@@ -654,7 +667,10 @@ pub fn draft_for_finish(state: State, default_keywords: &[String]) -> DraftEntry
         | State::Location { draft, .. }
         | State::Quality { draft, .. }
         | State::Description { draft, .. } => draft,
-        State::Start | State::ChooseType { .. } | State::DeleteConfirm { .. } => DraftEntry {
+        State::Start
+        | State::ChooseType { .. }
+        | State::DeleteConfirm { .. }
+        | State::AdminDeleteConfirm { .. } => DraftEntry {
             r#type: "detailed".to_string(),
             ..Default::default()
         },
@@ -753,12 +769,44 @@ pub fn resolve_suggestion_index(
     suggestions.get(idx).cloned()
 }
 
-/// Handle top-level bot commands (/start, /orgasmus, /liste, /hilfe, /abbrechen).
+/// Overview of the available commands, shown on /start and after an access
+/// request was approved. Admins additionally see /admin.
+pub fn commands_overview_text(is_admin: bool) -> String {
+    let mut text = String::from(
+        "<b>Verfügbare Befehle:</b>\n\
+        • /orgasmus – Neuen Orgasmus erfassen (Einfach oder Ausführlich)\n\
+        • /liste – Die letzten 10 Einträge anzeigen\n\
+        • /statistik – Persönliche Auswertungen &amp; Kennzahlen anzeigen\n\
+        • /export – Alle Einträge als CSV-Datei exportieren\n\
+        • /hilfe – Befehlsübersicht &amp; Hilfe anzeigen\n\
+        • /abbrechen – Laufenden Vorgang abbrechen",
+    );
+    if is_admin {
+        text.push_str("\n• /admin – Adminbereich: Nutzer, Anfragen, Pausieren, Löschen");
+    }
+    text
+}
+
+/// Notice for paused users who try to save or delete something.
+pub const PAUSED_NOTICE: &str = "⏸️ <b>Dein Profil ist pausiert.</b>\n\n\
+    Du kannst deine Daten weiterhin mit /liste, /statistik und /export ansehen, \
+    aber keine neuen Einträge speichern oder löschen.";
+
+/// Short version of `PAUSED_NOTICE` for button alerts (no HTML).
+pub const PAUSED_ALERT: &str = "⏸️ Dein Profil ist pausiert. Du kannst deine Daten ansehen \
+    (/liste, /statistik, /export), aber nichts Neues speichern oder löschen.";
+
+/// Handle top-level bot commands (/start, /orgasmus, /liste, /hilfe, /abbrechen, /admin).
+///
+/// Only users with read access reach this handler (see `crate::bot`). Paused
+/// users can read but not start a new entry, and `/liste` offers them no
+/// delete button. `/admin` is only answered for admins.
 pub async fn handle_command(
     bot: Bot,
     msg: Message,
     cmd: Command,
     dialogue: MyDialogue,
+    access: Access,
     config: Arc<Config>,
     db: Arc<Database>,
 ) -> HandlerResult {
@@ -774,18 +822,16 @@ pub async fn handle_command(
                 .as_ref()
                 .map(|u| u.first_name.as_str())
                 .unwrap_or("Hallo");
-            let text = format!(
+            let mut text = format!(
                 "👋 <b>Willkommen {}!</b>\n\n\
-                Dies ist dein persönlicher, privater Orgasmus-Tracker.\n\n\
-                <b>Verfügbare Befehle:</b>\n\
-                • /orgasmus – Neuen Orgasmus erfassen (Einfach oder Ausführlich)\n\
-                • /liste – Die letzten 10 Einträge anzeigen\n\
-                • /statistik – Persönliche Auswertungen &amp; Kennzahlen anzeigen\n\
-                • /export – Alle Einträge als CSV-Datei exportieren\n\
-                • /hilfe – Befehlsübersicht &amp; Hilfe anzeigen\n\
-                • /abbrechen – Laufenden Vorgang abbrechen",
-                html_escape::encode_text(first_name)
+                Dies ist dein persönlicher, privater Orgasmus-Tracker.\n\n{}",
+                html_escape::encode_text(first_name),
+                commands_overview_text(access.is_admin())
             );
+            if !access.can_write() {
+                text.push_str("\n\n");
+                text.push_str(PAUSED_NOTICE);
+            }
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .await?;
@@ -815,6 +861,13 @@ pub async fn handle_command(
                 .await?;
         }
         Command::Orgasmus => {
+            if !access.can_write() {
+                dialogue.exit().await?;
+                bot.send_message(msg.chat.id, PAUSED_NOTICE)
+                    .parse_mode(ParseMode::Html)
+                    .await?;
+                return Ok(());
+            }
             let sent = bot
                 .send_message(
                     msg.chat.id,
@@ -832,7 +885,7 @@ pub async fn handle_command(
             dialogue.exit().await?;
             let entries = db.get_last_entries(user_id, 10).await?;
             let text = format_entries_list_text(&entries);
-            if entries.is_empty() {
+            if entries.is_empty() || !access.can_write() {
                 bot.send_message(msg.chat.id, text)
                     .parse_mode(ParseMode::Html)
                     .await?;
@@ -883,6 +936,18 @@ pub async fn handle_command(
             dialogue.exit().await?;
             bot.send_message(msg.chat.id, "❌ Vorgang abgebrochen.")
                 .await?;
+        }
+        Command::Admin => {
+            dialogue.exit().await?;
+            if access.is_admin() {
+                crate::admin::send_admin_menu(&bot, msg.chat.id, &db).await?;
+            } else {
+                bot.send_message(
+                    msg.chat.id,
+                    "⛔ Dieser Befehl ist nur für Admins verfügbar.",
+                )
+                .await?;
+            }
         }
     }
 

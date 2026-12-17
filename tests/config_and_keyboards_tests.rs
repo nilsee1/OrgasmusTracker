@@ -32,18 +32,18 @@ fn test_parse_allowed_user_ids() {
 }
 
 #[test]
-fn test_is_user_allowed() {
+fn test_is_admin() {
     let allowed = Config::parse_allowed_user_ids("12345");
     let config = Config {
         bot_token: "test".to_string(),
-        allowed_user_ids: allowed,
+        admin_user_ids: allowed,
         db_path: ":memory:".to_string(),
         timezone: chrono_tz::Europe::Berlin,
         keywords: Vec::new(),
     };
 
-    assert!(config.is_user_allowed(12345));
-    assert!(!config.is_user_allowed(99999));
+    assert!(config.is_admin(12345));
+    assert!(!config.is_admin(99999));
 }
 
 /// Variable lookup backed by a map, for `Config::from_lookup`.
@@ -63,8 +63,8 @@ fn test_config_from_lookup_without_location_presets() {
     ]))
     .expect("Config should load without LOCATION_PRESETS");
     assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
-    assert!(cfg.is_user_allowed(111));
-    assert!(cfg.is_user_allowed(222));
+    assert!(cfg.is_admin(111));
+    assert!(cfg.is_admin(222));
 
     // The removed LOCATION_PRESETS variable is ignored if it is still set
     let cfg_legacy = Config::from_lookup(lookup_from(&[
@@ -95,7 +95,7 @@ fn test_config_from_lookup_requires_bot_token() {
 fn test_config_from_lookup_defaults() {
     let cfg = Config::from_lookup(lookup_from(&[("TELEGRAM_BOT_TOKEN", "token")])).unwrap();
     assert_eq!(cfg.bot_token, "token");
-    assert!(cfg.allowed_user_ids.is_empty());
+    assert!(cfg.admin_user_ids.is_empty());
     assert_eq!(cfg.db_path, "/app/data/tracker.db");
     assert_eq!(cfg.timezone, chrono_tz::Europe::Berlin);
     assert!(cfg.keywords.is_empty());
@@ -111,9 +111,9 @@ fn test_config_from_lookup_trims_and_parses_values() {
     ]))
     .unwrap();
     assert_eq!(cfg.bot_token, "123456:TEST_TOKEN");
-    assert_eq!(cfg.allowed_user_ids.len(), 2);
-    assert!(cfg.is_user_allowed(111));
-    assert!(cfg.is_user_allowed(222));
+    assert_eq!(cfg.admin_user_ids.len(), 2);
+    assert!(cfg.is_admin(111));
+    assert!(cfg.is_admin(222));
     assert_eq!(cfg.db_path, "./data/tracker.db");
     assert_eq!(cfg.timezone, chrono_tz::America::New_York);
 
@@ -144,7 +144,7 @@ fn test_config_from_env_reads_process_environment() {
 
     let cfg = cfg.expect("Config should load from the process environment");
     assert_eq!(cfg.bot_token, "123456:ENV_TOKEN");
-    assert!(cfg.is_user_allowed(333));
+    assert!(cfg.is_admin(333));
 }
 
 #[test]
