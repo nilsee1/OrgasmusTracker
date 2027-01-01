@@ -775,7 +775,7 @@ Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken
 
 ## 🔄 CI/CD mit GitHub Actions
 
-Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) läuft bei Pushes auf `main` und `rust`, bei Tags `v*` und bei Pull Requests nach `main` oder `rust`.
+Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) läuft bei Pushes auf `main`, bei Tags `v*` und bei Pull Requests nach `main`.
 
 1. **Job „Run Rust Tests“:** `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` und `cargo test --verbose`.
 2. **Job „Build & Publish Container Image“** (nur wenn die Tests grün sind): baut das Image mit dem `Dockerfile` (Build-Cache über GitHub Actions, `GIT_HASH` = Commit) und veröffentlicht es auf `ghcr.io/nilsee1/orgasmustracker`. Bei Pull Requests wird nur gebaut, nicht veröffentlicht. Das Image wird für `linux/amd64` gebaut.
@@ -784,7 +784,7 @@ Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-p
 | :--- | :--- |
 | `latest` | bei Pushes auf `main`; außerdem bei Release-Tags, weil `docker/metadata-action` für Versions-Tags standardmäßig auch `latest` setzt |
 | `X.Y.Z` und `X.Y` (z.B. `1.4.0`, `1.4`) | bei Release-Tags `vX.Y.Z` |
-| `main`, `rust` | bei Pushes auf den jeweiligen Branch |
+| `main` | bei Pushes auf `main` |
 | `<sha>` und `sha-<sha>` (z.B. `e1da133`) | bei jedem veröffentlichten Build |
 
 Die Anmeldung an der Registry nutzt das eingebaute `GITHUB_TOKEN` mit der Berechtigung `packages: write`.
