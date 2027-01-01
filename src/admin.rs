@@ -16,6 +16,7 @@ use teloxide::prelude::*;
 use teloxide::types::{
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
 };
+use teloxide::{ApiError, RequestError};
 
 use crate::access::{Access, RequestOutcome, StatusChange, UserOverview, UserProfile, UserStatus};
 use crate::config::Config;
@@ -24,6 +25,7 @@ use crate::handlers::{
     clear_previous_keyboard, commands_overview_text, edit_view, ignore_not_modified, HandlerResult,
     MyDialogue, State, PAUSED_ALERT, PAUSED_NOTICE,
 };
+use crate::logging::describe_request_error;
 use crate::telegram::RetryExt;
 use crate::utils::format_timestamp_display;
 
@@ -490,16 +492,68 @@ pub fn confirmed_admin_delete_target(
 // Sending helpers
 // =============================================================================
 
-/// Send a message to a user's private chat; failures (e.g. the user blocked
-/// the bot) are only logged.
-async fn notify_user(bot: &Bot, user_id: i64, text: &str) {
-    if let Err(e) = bot
+/// Whether a message of an admin action reached the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Delivered,
+    /// The user blocked the bot.
+    Blocked,
+    /// The user's Telegram account does not exist any more.
+    AccountDeleted,
+    /// Telegram refused the message for another reason.
+    Refused,
+    /// The connection failed, so the message may have arrived or not.
+    Unknown,
+}
+
+impl Delivery {
+    pub fn from_error(error: &RequestError) -> Self {
+        match error {
+            RequestError::Api(ApiError::BotBlocked) => Delivery::Blocked,
+            RequestError::Api(ApiError::UserDeactivated) => Delivery::AccountDeleted,
+            RequestError::Network(_) | RequestError::InvalidJson { .. } | RequestError::Io(_) => {
+                Delivery::Unknown
+            }
+            RequestError::Api(_)
+            | RequestError::MigrateToChatId(_)
+            | RequestError::RetryAfter(_) => Delivery::Refused,
+        }
+    }
+
+    /// Line for the admin about the message.
+    pub fn text(self) -> &'static str {
+        match self {
+            Delivery::Delivered => "📨 Der Nutzer wurde benachrichtigt.",
+            Delivery::Blocked => "⚠️ Nachricht nicht zugestellt: Der Nutzer hat den Bot blockiert.",
+            Delivery::AccountDeleted => {
+                "⚠️ Nachricht nicht zugestellt: Das Telegram-Konto des Nutzers gibt es nicht mehr."
+            }
+            Delivery::Refused => "⚠️ Nachricht nicht zugestellt. Der Grund steht im Log.",
+            Delivery::Unknown => {
+                "⚠️ Nachricht vielleicht nicht zugestellt: Die Verbindung zu Telegram war gestört."
+            }
+        }
+    }
+}
+
+/// Send a message to a user's private chat. The admin action it is about is
+/// already finished, so a failure is only logged and reported back.
+async fn notify_user(bot: &Bot, user_id: i64, text: &str) -> Delivery {
+    let result = bot
         .send_message(ChatId(user_id), text)
         .parse_mode(ParseMode::Html)
         .with_retry()
-        .await
-    {
-        log::warn!("Konnte Nutzer {} nicht benachrichtigen: {}", user_id, e);
+        .await;
+    match result {
+        Ok(_) => Delivery::Delivered,
+        Err(e) => {
+            log::warn!(
+                "Konnte Nutzer {} nicht benachrichtigen: {}",
+                user_id,
+                describe_request_error(&e)
+            );
+            Delivery::from_error(&e)
+        }
     }
 }
 
@@ -527,7 +581,7 @@ pub async fn notify_admins_of_request(
             Err(e) => log::warn!(
                 "Konnte Admin {} nicht über eine neue Anfrage benachrichtigen: {}",
                 admin_id,
-                e
+                describe_request_error(&e)
             ),
         }
     }
@@ -785,7 +839,7 @@ pub async fn handle_admin_callback(
                     AdminAction::Approve(_) => (
                         &[UserStatus::Pending, UserStatus::Rejected],
                         UserStatus::Approved,
-                        "✅ <b>Freigeschaltet.</b> Der Nutzer wurde benachrichtigt.",
+                        "✅ <b>Freigeschaltet.</b>",
                         approved_user_text(),
                     ),
                     AdminAction::Reject(_) => (
@@ -817,8 +871,9 @@ pub async fn handle_admin_callback(
                         id,
                         to.as_str()
                     );
-                    notify_user(&bot, id, &user_text).await;
-                    show_user_detail(&bot, chat_id, message_id, &db, &config, id, Some(notice))
+                    let delivery = notify_user(&bot, id, &user_text).await;
+                    let notice = format!("{}\n{}", notice, delivery.text());
+                    show_user_detail(&bot, chat_id, message_id, &db, &config, id, Some(&notice))
                         .await
                 }
                 StatusChange::NotApplicable(current) => {
@@ -928,16 +983,17 @@ pub async fn handle_admin_callback(
                 target,
                 deleted
             );
-            notify_user(&bot, target, DELETED_USER_TEXT).await;
+            let delivery = notify_user(&bot, target, DELETED_USER_TEXT).await;
             edit_view(
                 &bot,
                 chat_id,
                 message_id,
                 format!(
-                    "🗑️ <b>Gelöscht.</b> Alle Daten von {} wurden entfernt ({} {}).",
+                    "🗑️ <b>Gelöscht.</b> Alle Daten von {} wurden entfernt ({} {}).\n{}",
                     label,
                     deleted,
-                    if deleted == 1 { "Eintrag" } else { "Einträge" }
+                    if deleted == 1 { "Eintrag" } else { "Einträge" },
+                    delivery.text()
                 ),
                 Some(InlineKeyboardMarkup::new(vec![
                     vec![AdminAction::Users(0).button("🔙 Zur Nutzerliste")],

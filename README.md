@@ -4,7 +4,7 @@ Ein privater Telegram-Bot in **Rust** zur Erfassung und Auswertung persönlicher
 
 Technische Basis: **teloxide 0.17** (Telegram-Framework mit Dialog-Zustandsmaschine), **Tokio** (asynchrone Laufzeit), **SQLx** (SQLite mit WAL-Modus und Foreign Keys), **Docker** (Multi-Stage-Build, Non-Root-Container) und eine **GitHub-Actions**-Pipeline, die Tests ausführt und das Image in der **GitHub Container Registry** (`ghcr.io`) veröffentlicht.
 
-Aktuelle Version: **1.5.3** (siehe [Versionshistorie](#-versionshistorie)).
+Aktuelle Version: **1.5.4** (siehe [Versionshistorie](#-versionshistorie)).
 
 ---
 
@@ -366,6 +366,8 @@ Haben zwei Admins dieselbe Anfrage offen, gilt die erste Entscheidung; der zweit
 
 **Deaktivieren (Pausemodus):** Es werden **keine Daten gelöscht**. Der Nutzer kann mit `/liste`, `/statistik` und `/export` weiterhin auf seine Daten zugreifen, aber keine neuen Einträge speichern und auch keine löschen (`/liste` zeigt dann nur die Buttons zum Blättern, keinen Lösch-Button). `/orgasmus` und alle Eintrags-Buttons antworten mit „⏸️ Dein Profil ist pausiert.“; ein gerade laufender Eintrag wird verworfen. **▶️ Wieder aktivieren** hebt das auf. Der Nutzer wird jeweils per Nachricht informiert.
 
+**Rückmeldung zur Nachricht:** Nach jeder dieser Aktionen steht im Adminbereich, ob die Nachricht beim Nutzer angekommen ist: „📨 Der Nutzer wurde benachrichtigt.“ oder z.B. „⚠️ Nachricht nicht zugestellt: Der Nutzer hat den Bot blockiert.“ Die Aktion selbst gilt in jedem Fall. Die Nachricht wird später nicht nachgeholt.
+
 **Alle Daten löschen** braucht zwei Bestätigungen:
 
 1. **🗑️ Alle Daten löschen** → *Schritt 1 von 2* nennt den Nutzer und die Zahl der Einträge: **⚠️ Ja, weiter zu Schritt 2** oder **❌ Nein, abbrechen**.
@@ -385,7 +387,7 @@ Sicherheitsdetails: Jede Admin-Aktion prüft serverseitig erneut, ob der Tippend
 - **Nur private Chats**, siehe [oben](#verhalten-in-gruppen-und-bei-fremden-nutzern).
 - **Lokale Speicherung:** Alle Einträge liegen in deiner SQLite-Datei (bei Docker im Ordner `./data`). Es gibt kein externes Tracking und keine Cloud außer Telegram selbst.
 - **Telegram:** Nachrichten und Buttons laufen, wie bei jedem Telegram-Bot, über die Server von Telegram.
-- **Sparsame Logs:** Beim Speichern loggt der Bot nur, *dass* ein Eintrag für einen Nutzer angelegt wurde (`@username` bzw. Vorname und Telegram-ID), nie den Inhalt des Eintrags.
+- **Sparsame Logs:** Beim Speichern loggt der Bot nur, *dass* ein Eintrag für einen Nutzer angelegt wurde (`@username` bzw. Vorname und Telegram-ID), nie den Inhalt des Eintrags. Von Nachrichten, die der Bot nicht verarbeitet, steht nur die Art im Log, z.B. „Nicht verarbeitet: message (text)“, weder Text noch Absender. Das gilt auch für Updates und Antworten von Telegram, die der Bot nicht lesen kann.
 - **Container:** Das Image läuft als unprivilegierter Nutzer `appuser` (UID/GID 10001) auf `debian:12-slim`.
 - **Secrets:** `.env` und der Ordner `data/` stehen in `.gitignore` und `.dockerignore` und landen weder im Repository noch im Image.
 
@@ -493,6 +495,8 @@ docker compose logs -f
 docker compose down
 docker compose restart
 ```
+
+Beim Stoppen bearbeitet der Bot angefangene Anfragen noch zu Ende, schließt die Datenbank und beendet sich dann selbst. Das dauert normalerweise nur wenige Sekunden.
 
 Ein erfolgreicher Start sieht im Log so aus:
 
@@ -659,7 +663,9 @@ ORDER BY anzahl DESC;
 
 | Datei | Aufgabe |
 | :--- | :--- |
-| `src/main.rs` | Start: Konfiguration laden, Datenbank verbinden, Admins eintragen, Befehle registrieren, Dispatcher starten. |
+| `src/main.rs` | Start: Konfiguration laden, Datenbank verbinden, Admins eintragen, Bot laufen lassen, Datenbank schließen. |
+| `src/runtime.rs` | Laufender Betrieb: Befehle registrieren, Updates abrufen und verteilen, Fehler loggen, bei `SIGTERM` oder `SIGINT` (Strg+C) geordnet beenden. |
+| `src/logging.rs` | Beschreibt Updates und Fehler für das Log, ohne Nachrichteninhalte. |
 | `src/bot.rs` | Handler-Baum (`schema()`) mit Chat-Prüfung, Zugriffsprüfung und allen Zweigen; Befehlsmenüs für Nutzer und Admins. |
 | `src/access.rs` | Nutzerverwaltung: Status (`UserStatus`), Zugriffsstufen (`Access`), Tabelle `users`, Anfragen, Statuswechsel, Admin-Übersicht, Löschen aller Daten eines Nutzers. |
 | `src/admin.rs` | Freischaltungsanfragen, Pausemodus und Adminbereich: Texte, Keyboards, Callback-Kennungen (`AdminAction`) und Handler. |
@@ -744,17 +750,18 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **262 Tests** in sieben Dateien:
+Die Testsuite umfasst **279 Tests** in acht Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
 | `tests/config_and_keyboards_tests.rs` | 27 | Konfiguration (`KEYWORDS`, `ALLOWED_USER_IDS`, Zeitzone, Commit-SHA) und Aufbau aller Keyboards |
-| `tests/database_tests.rs` | 62 | Speichern, Seiten der Liste, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
+| `tests/database_tests.rs` | 63 | Speichern, Seiten der Liste, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
 | `tests/handler_tests.rs` | 66 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz, Hilfetext |
 | `tests/utils_tests.rs` | 36 | Datums-Parsing, Zusammenfassung, Liste (auch Kürzen auf die maximale Nachrichtenlänge), Statistik-Text, CSV |
 | `tests/list_tests.rs` | 24 | `/liste`: Blättern, Löschen auf jeder Seite, veraltete Listen, Doppeltipps, Rechte; vergleicht vor und nach jedem Schritt alle Datenbankzeilen, auch bei zufälliger Bedienung |
 | `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
-| `tests/bot_flow_tests.rs` | 27 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, Migration einer v1.4-Datenbank |
+| `tests/bot_flow_tests.rs` | 30 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, nicht zugestellte Nachrichten, Migration einer v1.4-Datenbank |
+| `tests/runtime_tests.rs` | 13 | Laufender Bot gegen die simulierte Telegram-API: Abrufen von Updates, Log ohne Nachrichteninhalte, geordnetes Beenden bei `SIGTERM` und `SIGINT`, Neustart |
 
 Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht. Die End-to-End-Tests (`tests/common/mod.rs`) starten einen lokalen HTTP-Mock-Server (`wiremock`) als Bot-API, schicken Nachrichten und Button-Klicks als verschiedene Nutzer und prüfen, was der Bot an wen geschickt hat. Buttons werden dabei wie in Telegram nur gedrückt, wenn der Bot sie gerade anzeigt; für Angriffsszenarien gibt es zusätzlich gefälschte Callback-Daten.
 
@@ -822,6 +829,12 @@ Der Eintrag wurde schon gespeichert (z.B. bei einem Doppelklick oder wenn die Be
 **Im Log steht „Telegram-Limit erreicht“.**
 Der Bot hat in kurzer Zeit zu viele Anfragen gesendet. Er wartet und versucht es selbst noch einmal; es ist nichts zu tun.
 
+**Im Log steht „Fehler beim Abrufen neuer Nachrichten“.**
+Telegram oder die Internetverbindung war kurz gestört (z.B. `TimedOut`, `Bad Gateway`). Der Bot verbindet sich selbst wieder, und Telegram hebt Nachrichten bis zu 24 Stunden auf. Nur wenn die Meldung dauerhaft kommt, Netzwerk und Token prüfen.
+
+**Im Adminbereich steht „Nachricht nicht zugestellt“.**
+Der Nutzer hat den Bot blockiert oder sein Telegram-Konto gelöscht. Freischalten, Ablehnen, Pausieren oder Löschen hat trotzdem funktioniert. Bei anderen Gründen steht die genaue Meldung im Log („Konnte Nutzer … nicht benachrichtigen“).
+
 **Mein angefangener Eintrag ist nach einem Update weg.**
 Laufende Dialoge liegen nur im Arbeitsspeicher. Gespeicherte Einträge bleiben erhalten.
 
@@ -846,6 +859,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
+| **1.5.4** | 01.01.2027 | **Log ohne Nachrichteninhalte:** Nicht verarbeitete oder nicht lesbare Nachrichten standen bisher mit Text und Absender im Log, jetzt nur noch mit ihrer Art. **Nicht zugestellte Nachrichten:** Der Adminbereich zeigt an, ob der Nutzer benachrichtigt wurde oder z.B. den Bot blockiert hat. **Schnelles Stoppen:** Der Bot beendet sich bei `docker stop` und Updates geordnet, statt nach 10 Sekunden von Docker abgebrochen zu werden. |
 | **1.5.3** | 01.01.2027 | **Neue Hilfe:** `/hilfe` zeigt genau die Befehle, die der Nutzer verwenden kann, direkt zum Antippen, erklärt den ausführlichen Eintrag Schritt für Schritt und nennt Speicherort und Ansprechpartner. **`/liste` mit Seiten:** alle Einträge zum Blättern mit durchlaufenden Nummern, Löschen auf jeder Seite; pausierte Nutzer können blättern. |
 | **1.5.2** | 17.12.2026 | **Telegram-Limits:** `/liste` antwortet auch bei vielen langen Angaben (sie werden gekürzt, bisher blieb die Antwort aus). Lehnt Telegram wegen zu vieler Anfragen ab, sendet der Bot nach der Wartezeit erneut. Ein Eintrag wird nicht mehr doppelt gespeichert, wenn die Bestätigung nicht ankam oder der Button zweimal gedrückt wurde. |
 | **1.5.1** | 17.12.2026 | **Nutzerliste im Adminbereich nach Anzahl der Einträge sortiert:** meiste zuerst, bei Gleichstand alphabetisch. |

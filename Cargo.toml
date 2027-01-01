@@ -1,12 +1,13 @@
 [package]
 name = "orgasmus-tracker"
-version = "1.5.3"
+version = "1.5.4"
 edition = "2021"
 authors = ["nils"]
 description = "Telegram bot for tracking personal logs with SQLite and Rust"
 
 [dependencies]
-teloxide = { version = "0.17", default-features = false, features = ["macros", "rustls", "ctrlc_handler"] }
+teloxide = { version = "0.17", default-features = false, features = ["macros", "rustls"] }
+futures = "0.3"
 tokio = { version = "1.43", features = ["full"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "migrate", "derive"] }
 chrono = { version = "0.4", features = ["serde"] }

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use orgasmus_tracker::bot::{schema, UpdateHandler};
 use orgasmus_tracker::config::Config;
@@ -83,7 +84,18 @@ pub enum ApiFailure {
     TooManyRequests { retry_after: u32 },
     /// Any other error, which must not be retried.
     BadRequest,
+    /// "403 Forbidden": the user blocked the bot.
+    Blocked,
+    /// "403 Forbidden": the user deleted their Telegram account.
+    AccountDeleted,
+    /// "401 Unauthorized": the bot token is not valid.
+    InvalidToken,
+    /// An answer teloxide cannot parse. It contains `UNREADABLE_ANSWER`.
+    Unreadable,
 }
+
+/// Content of an unreadable answer; it must never be logged.
+pub const UNREADABLE_ANSWER: &str = "GEHEIMANTWORT";
 
 impl ApiFailure {
     fn response(self) -> ResponseTemplate {
@@ -96,16 +108,25 @@ impl ApiFailure {
                     "parameters": { "retry_after": retry_after }
                 })),
             ApiFailure::BadRequest => bad_request("simulated failure"),
+            ApiFailure::Blocked => error(403, "Forbidden: bot was blocked by the user"),
+            ApiFailure::AccountDeleted => error(403, "Forbidden: user is deactivated"),
+            ApiFailure::InvalidToken => error(401, "Unauthorized"),
+            ApiFailure::Unreadable => ResponseTemplate::new(200)
+                .set_body_json(json!({ "ok": true, "result": UNREADABLE_ANSWER })),
         }
     }
 }
 
-fn bad_request(description: &str) -> ResponseTemplate {
-    ResponseTemplate::new(400).set_body_json(json!({
+fn error(code: u16, description: &str) -> ResponseTemplate {
+    ResponseTemplate::new(code).set_body_json(json!({
         "ok": false,
-        "error_code": 400,
-        "description": format!("Bad Request: {description}")
+        "error_code": code,
+        "description": description
     }))
+}
+
+fn bad_request(description: &str) -> ResponseTemplate {
+    error(400, &format!("Bad Request: {description}"))
 }
 
 /// Failures planned with `Harness::fail_next`, and the calls they refused.
@@ -123,7 +144,23 @@ struct Recorder {
     views: Mutex<BTreeMap<(i64, i32), MessageView>>,
     calls: Arc<Mutex<Vec<ApiCall>>>,
     failures: Arc<Mutex<Failures>>,
+    incoming: Arc<Mutex<Vec<Value>>>,
     next_message_id: AtomicI32,
+}
+
+impl Recorder {
+    /// Like the real Bot API: updates before `offset` are confirmed and never
+    /// sent again. Without new updates the answer takes `timeout` seconds.
+    fn get_updates(&self, body: &Value) -> ResponseTemplate {
+        let offset = body.get("offset").and_then(Value::as_i64).unwrap_or(0);
+        let timeout = body.get("timeout").and_then(Value::as_u64).unwrap_or(0);
+        let mut incoming = self.incoming.lock().unwrap();
+        incoming.retain(|update| update["update_id"].as_i64().unwrap() >= offset);
+        let delay = if incoming.is_empty() { timeout } else { 0 };
+        ResponseTemplate::new(200)
+            .set_body_json(json!({ "ok": true, "result": *incoming }))
+            .set_delay(Duration::from_secs(delay))
+    }
 }
 
 fn multipart_field(raw: &str, name: &str) -> Option<String> {
@@ -196,6 +233,12 @@ impl Respond for Recorder {
 
         let (result, message_id) = match method.as_str() {
             "answerCallbackQuery" | "setMyCommands" | "deleteMessage" => (json!(true), None),
+            "getMe" => (me_json(), None),
+            "getWebhookInfo" => (
+                json!({ "url": "", "has_custom_certificate": false, "pending_update_count": 0 }),
+                None,
+            ),
+            "getUpdates" => (Value::Null, None),
             m if m.starts_with("edit") => {
                 let mid = body.get("message_id").and_then(Value::as_i64).unwrap_or(1) as i32;
                 (message_json(mid, chat_id.unwrap_or(1)), Some(mid))
@@ -209,6 +252,7 @@ impl Respond for Recorder {
             }
         };
 
+        let updates = (method == "getUpdates").then(|| self.get_updates(&body));
         self.calls.lock().unwrap().push(ApiCall {
             method,
             body,
@@ -216,8 +260,20 @@ impl Respond for Recorder {
             chat_id,
             message_id,
         });
+        if let Some(updates) = updates {
+            return updates;
+        }
         ResponseTemplate::new(200).set_body_json(json!({ "ok": true, "result": result }))
     }
+}
+
+fn me_json() -> Value {
+    json!({
+        "id": BOT_ID, "is_bot": true, "first_name": "Tracker", "username": "TrackerBot",
+        "can_join_groups": true, "can_read_all_group_messages": false,
+        "supports_inline_queries": false, "can_connect_to_business": false,
+        "has_main_web_app": false
+    })
 }
 
 fn message_json(message_id: i32, chat_id: i64) -> Value {
@@ -275,6 +331,7 @@ pub struct Harness {
     pub me: Me,
     calls: Arc<Mutex<Vec<ApiCall>>>,
     failures: Arc<Mutex<Failures>>,
+    incoming: Arc<Mutex<Vec<Value>>>,
     expected_error: Mutex<Option<String>>,
     next_update_id: AtomicI32,
     next_user_message_id: AtomicI32,
@@ -313,23 +370,19 @@ impl Harness {
         let server = MockServer::start().await;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let failures = Arc::new(Mutex::new(Failures::default()));
+        let incoming = Arc::new(Mutex::new(Vec::new()));
         Mock::given(wiremock::matchers::any())
             .respond_with(Recorder {
                 views: Mutex::new(BTreeMap::new()),
                 calls: Arc::clone(&calls),
                 failures: Arc::clone(&failures),
+                incoming: Arc::clone(&incoming),
                 next_message_id: AtomicI32::new(10_000),
             })
             .mount(&server)
             .await;
         let bot = Bot::new(&config.bot_token).set_api_url(url::Url::parse(&server.uri()).unwrap());
-        let me: Me = serde_json::from_value(json!({
-            "id": BOT_ID, "is_bot": true, "first_name": "Tracker", "username": "TrackerBot",
-            "can_join_groups": true, "can_read_all_group_messages": false,
-            "supports_inline_queries": false, "can_connect_to_business": false,
-            "has_main_web_app": false
-        }))
-        .unwrap();
+        let me: Me = serde_json::from_value(me_json()).unwrap();
         Self {
             server,
             bot,
@@ -340,6 +393,7 @@ impl Harness {
             me,
             calls,
             failures,
+            incoming,
             expected_error: Mutex::new(None),
             next_update_id: AtomicI32::new(1),
             next_user_message_id: AtomicI32::new(1),
@@ -412,6 +466,31 @@ impl Harness {
             }
         }))
         .await;
+    }
+
+    /// Queue an update for a bot started with `runtime::run`, which fetches it
+    /// itself. `content` is everything except the update ID. Returns the ID.
+    pub fn queue_update(&self, content: Value) -> i32 {
+        let update_id = self.next_update_id.fetch_add(1, Ordering::SeqCst);
+        let mut update = content;
+        update["update_id"] = json!(update_id);
+        self.incoming.lock().unwrap().push(update);
+        update_id
+    }
+
+    /// `queue_update` with a private message of `user`. `content` holds the
+    /// fields besides the sender, e.g. `{"text": "…"}`.
+    pub fn queue_message(&self, user: &TgUser, content: Value) -> i32 {
+        let mut message = json!({
+            "message_id": self.next_user_message_id.fetch_add(1, Ordering::SeqCst),
+            "date": 1_700_000_000,
+            "chat": user.private_chat(),
+            "from": user.json()
+        });
+        for (field, value) in content.as_object().unwrap() {
+            message[field] = value.clone();
+        }
+        self.queue_update(json!({ "message": message }))
     }
 
     /// Send a text message from `user` in a group chat.
