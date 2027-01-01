@@ -115,7 +115,12 @@ struct Failures {
     refused: Vec<String>,
 }
 
+/// Text and buttons of a message, as far as the recorded calls tell.
+type MessageView = (String, Vec<(String, String)>);
+
 struct Recorder {
+    /// Current content of every message, by chat and message ID.
+    views: Mutex<BTreeMap<(i64, i32), MessageView>>,
     calls: Arc<Mutex<Vec<ApiCall>>>,
     failures: Arc<Mutex<Failures>>,
     next_message_id: AtomicI32,
@@ -169,6 +174,26 @@ impl Respond for Recorder {
             return bad_request("message is too long");
         }
 
+        let edited_id = body.get("message_id").and_then(Value::as_i64);
+        if let (true, Some(chat), Some(mid)) = (method.starts_with("edit"), chat_id, edited_id) {
+            let mut views = self.views.lock().unwrap();
+            let current = views.get(&(chat, mid as i32));
+            let text = match (method.as_str(), current) {
+                ("editMessageReplyMarkup", Some((current_text, _))) => current_text.clone(),
+                _ => text.to_string(),
+            };
+            let view = (text, keyboard_buttons(body.get("reply_markup")));
+            // Like the real Bot API, refuse edits that change nothing
+            if current == Some(&view) {
+                self.failures.lock().unwrap().refused.push(method);
+                return bad_request(
+                    "message is not modified: specified new message content and reply markup \
+                    are exactly the same as a current content and reply markup of the message",
+                );
+            }
+            views.insert((chat, mid as i32), view);
+        }
+
         let (result, message_id) = match method.as_str() {
             "answerCallbackQuery" | "setMyCommands" | "deleteMessage" => (json!(true), None),
             m if m.starts_with("edit") => {
@@ -177,6 +202,9 @@ impl Respond for Recorder {
             }
             _ => {
                 let mid = self.next_message_id.fetch_add(1, Ordering::SeqCst);
+                let view = (text.to_string(), keyboard_buttons(body.get("reply_markup")));
+                let key = (chat_id.unwrap_or(1), mid);
+                self.views.lock().unwrap().insert(key, view);
                 (message_json(mid, chat_id.unwrap_or(1)), Some(mid))
             }
         };
@@ -287,6 +315,7 @@ impl Harness {
         let failures = Arc::new(Mutex::new(Failures::default()));
         Mock::given(wiremock::matchers::any())
             .respond_with(Recorder {
+                views: Mutex::new(BTreeMap::new()),
                 calls: Arc::clone(&calls),
                 failures: Arc::clone(&failures),
                 next_message_id: AtomicI32::new(10_000),

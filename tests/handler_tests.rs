@@ -1,30 +1,37 @@
 use std::collections::BTreeSet;
 
 use chrono::{Duration, TimeZone, Utc};
+use orgasmus_tracker::access::Access;
+use orgasmus_tracker::bot::{admin_commands, user_commands};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    add_typed_keywords, add_typed_partners, confirmed_delete_ids, draft_for_finish,
-    format_typed_keywords_reply, format_typed_partners_reply, format_user_log_fields,
-    format_user_log_identifier, get_location_prompt_text, get_partners_prompt_text,
-    is_allowed_chat_type, is_bot_added_to_group, is_callback_from_allowed_chat,
-    is_command_for_this_bot, is_current_keyboard, keyword_options, parse_keyword_toggle_index,
-    parse_partner_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
-    resolve_suggestion_index, restored_delete_selection, selected_keywords, selected_partners,
-    state_after_quality, Command, State, TypedSelection, DELETE_CONFIRM_INACTIVE_ALERT,
+    add_typed_keywords, add_typed_partners, draft_for_finish, format_typed_keywords_reply,
+    format_typed_partners_reply, format_user_log_fields, format_user_log_identifier,
+    get_location_prompt_text, get_partners_prompt_text, help_text, is_allowed_chat_type,
+    is_bot_added_to_group, is_callback_from_allowed_chat, is_command_for_this_bot,
+    is_current_keyboard, keyword_options, parse_keyword_toggle_index, parse_partner_toggle_index,
+    prepare_keywords_step, prepare_location_step, prepare_partner_step, resolve_suggestion_index,
+    selected_keywords, selected_partners, state_after_quality, Command, State, TypedSelection,
     ENTRY_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_PROMPT_TEXT,
-    KEYWORDS_TEXT_HINT, PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, SELECTION_INACTIVE_ALERT,
-    SELECTION_STALE_MESSAGE_ALERT, TOP_SUGGESTIONS_LIMIT,
+    KEYWORDS_TEXT_HINT, PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, PAUSED_NOTICE,
+    SELECTION_INACTIVE_ALERT, SELECTION_STALE_MESSAGE_ALERT, SUPPORT_CONTACT,
+    TOP_SUGGESTIONS_LIMIT,
 };
 use orgasmus_tracker::keyboards::{
     get_keywords_keyboard, get_partners_keyboard, ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE,
     KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL, LOCATION_PREFIX, PARTNERS_DONE, PARTNER_TOGGLE_PREFIX,
 };
+use orgasmus_tracker::list::{
+    confirmed_delete_ids, restored_delete_selection, DELETE_CONFIRM_INACTIVE_ALERT,
+};
 use orgasmus_tracker::models::{
     DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
-    MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
-    MAX_SHOWN_PARTNERS,
+    MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_MESSAGE_LENGTH, MAX_PARTNER_NAME_LENGTH,
+    MAX_SHOWN_KEYWORDS, MAX_SHOWN_PARTNERS,
 };
-use orgasmus_tracker::utils::{format_detailed_summary, parse_german_datetime};
+use orgasmus_tracker::utils::{
+    format_detailed_summary, parse_german_datetime, visible_message_length,
+};
 use serde_json::{json, Value};
 use teloxide::types::{
     CallbackQuery, Chat, ChatMemberUpdated, InlineKeyboardButtonKind, InlineKeyboardMarkup,
@@ -2091,4 +2098,94 @@ fn test_is_bot_added_to_group() {
         "left",
         "administrator"
     )));
+}
+
+// =============================================================================
+// Help text
+// =============================================================================
+
+/// All "/command" words in `text`.
+fn commands_in(text: &str) -> BTreeSet<String> {
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix('/'))
+        .map(|word| {
+            word.chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn help_lists_every_available_command_as_tappable_text() {
+    for (access, menu) in [
+        (Access::Approved, user_commands()),
+        (Access::Admin, admin_commands()),
+    ] {
+        let text = help_text(access, true);
+        let listed = commands_in(&text);
+        for command in menu {
+            assert!(listed.contains(&command.command), "{}", command.command);
+        }
+        assert!(listed.contains("start"));
+        for command in &listed {
+            assert!(
+                Command::parse(&format!("/{command}"), "bot").is_ok(),
+                "unknown command /{command}"
+            );
+        }
+        assert_eq!(listed.contains("admin"), access == Access::Admin);
+        // Telegram does not make commands in <code> tappable
+        assert!(!text.contains("<code>/"));
+        assert!(visible_message_length(&text) <= MAX_MESSAGE_LENGTH);
+    }
+}
+
+#[test]
+fn help_describes_the_detailed_steps() {
+    let text = help_text(Access::Approved, true);
+    for step in [
+        "1. 📅 Datum &amp; Uhrzeit",
+        "2. 👥 Begleitung",
+        "3. 📍 Ort",
+        "4. ⭐ Qualität",
+        "5. 🏷️ Stichworte",
+        "6. 📝 Beschreibung",
+        "✅ Fertigstellen",
+        "❌ Abbruch",
+    ] {
+        assert!(text.contains(step), "{step}");
+    }
+
+    // Without configured keywords the bot skips that step
+    let text = help_text(Access::Approved, false);
+    assert!(text.contains("5. 📝 Beschreibung"));
+    assert!(!text.contains("🏷️"));
+}
+
+#[test]
+fn help_for_paused_users_offers_nothing_they_cannot_do() {
+    let text = help_text(Access::Paused, true);
+    assert!(text.contains(PAUSED_NOTICE));
+    let listed = commands_in(&text);
+    for command in ["liste", "statistik", "export", "hilfe"] {
+        assert!(listed.contains(command), "{command}");
+    }
+    assert!(!listed.contains("orgasmus"));
+    assert!(!listed.contains("admin"));
+    assert!(!text.contains("Dort kannst du Einträge auch löschen"));
+    assert!(!text.contains("ausführlicher Eintrag"));
+}
+
+#[test]
+fn help_ends_with_storage_and_support_contact() {
+    assert_eq!(SUPPORT_CONTACT, "@nilsee");
+    for access in [Access::Admin, Access::Approved, Access::Paused] {
+        let text = help_text(access, true);
+        assert_eq!(
+            text.lines().last().unwrap(),
+            "🔒 <i>Deine Daten werden in einer SQLite-Datenbank bei @nilsee gespeichert. \
+            Für weitere Hilfe schreib @nilsee.</i>"
+        );
+    }
 }

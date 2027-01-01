@@ -10,20 +10,20 @@ use teloxide::types::{
     ParseMode, ReplyParameters,
 };
 use teloxide::utils::command::BotCommands;
+use teloxide::{ApiError, RequestError};
 
 use crate::access::Access;
 use crate::config::Config;
 use crate::database::Database;
 use crate::keyboards::*;
 use crate::models::{
-    DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
+    DraftEntry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,
     MAX_KEYWORD_LENGTH, MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS,
     MAX_SHOWN_PARTNERS,
 };
 use crate::telegram::RetryExt;
 use crate::utils::{
-    format_detailed_summary, format_entries_list_text, format_statistics_text, generate_csv_export,
-    parse_german_datetime, truncate_text,
+    format_detailed_summary, format_statistics_text, generate_csv_export, parse_german_datetime,
 };
 
 #[derive(BotCommands, Clone, Debug, PartialEq, Eq)]
@@ -167,6 +167,32 @@ pub async fn clear_previous_keyboard(bot: &Bot, chat_id: ChatId, msg_id: Option<
             .edit_message_reply_markup(chat_id, MessageId(mid))
             .reply_markup(InlineKeyboardMarkup::default())
             .await;
+    }
+}
+
+/// Edit a message's text and keyboard. "Message is not modified" (the view
+/// was already shown) is not an error.
+pub(crate) async fn edit_view(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    text: String,
+    keyboard: Option<InlineKeyboardMarkup>,
+) -> HandlerResult {
+    let mut request = bot
+        .edit_message_text(chat_id, message_id, text)
+        .parse_mode(ParseMode::Html);
+    if let Some(k) = keyboard {
+        request = request.reply_markup(k);
+    }
+    ignore_not_modified(request.with_retry().await)
+}
+
+/// "Message is not modified" means that the view was already shown.
+pub(crate) fn ignore_not_modified(result: Result<Message, RequestError>) -> HandlerResult {
+    match result {
+        Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -686,43 +712,6 @@ pub fn draft_for_finish(state: State, default_keywords: &[String]) -> Option<Dra
     Some(draft)
 }
 
-/// Maximum length (in characters) of an entry's partner names in the deletion
-/// prompt, so that a prompt with 10 entries fits into one Telegram message.
-const MAX_DELETE_PROMPT_PARTNER_LENGTH: usize = 200;
-
-/// Alert shown when "✅ Ja, endgültig löschen" is pressed but that message's
-/// deletion prompt is not the active one (anymore).
-pub const DELETE_CONFIRM_INACTIVE_ALERT: &str =
-    "⚠️ Diese Löschanfrage ist nicht mehr aktiv. Bitte öffne /liste erneut.";
-
-/// Return the entry IDs to delete if `state` is the active deletion prompt
-/// shown in message `callback_msg_id`, otherwise `None`.
-pub fn confirmed_delete_ids(state: &State, callback_msg_id: i32) -> Option<&[i64]> {
-    match state {
-        State::DeleteConfirm {
-            ids,
-            last_keyboard_msg_id,
-        } if is_current_keyboard(*last_keyboard_msg_id, callback_msg_id) => Some(ids),
-        _ => None,
-    }
-}
-
-/// Selection to preselect when going back from the deletion prompt in message
-/// `callback_msg_id` to the selection: the prompt's IDs that are still among
-/// the shown `entries`. Empty for any other state or message.
-pub fn restored_delete_selection(
-    state: &State,
-    callback_msg_id: i32,
-    entries: &[Entry],
-) -> BTreeSet<i64> {
-    let ids = confirmed_delete_ids(state, callback_msg_id).unwrap_or_default();
-    entries
-        .iter()
-        .map(|e| e.id)
-        .filter(|id| ids.contains(id))
-        .collect()
-}
-
 /// Determine the step after the quality rating: the keyword selection if
 /// default keywords are configured, otherwise directly the description step.
 /// The keyword selection offers the default keywords and `custom_keywords`
@@ -789,7 +778,7 @@ pub fn commands_overview_text(is_admin: bool) -> String {
     let mut text = String::from(
         "<b>Verfügbare Befehle:</b>\n\
         • /orgasmus – Neuen Orgasmus erfassen (Einfach oder Ausführlich)\n\
-        • /liste – Die letzten 10 Einträge anzeigen\n\
+        • /liste – Deine Einträge anzeigen\n\
         • /statistik – Persönliche Auswertungen &amp; Kennzahlen anzeigen\n\
         • /export – Alle Einträge als CSV-Datei exportieren\n\
         • /hilfe – Befehlsübersicht &amp; Hilfe anzeigen\n\
@@ -799,6 +788,141 @@ pub fn commands_overview_text(is_admin: bool) -> String {
         text.push_str("\n• /admin – Adminbereich: Nutzer, Anfragen, Pausieren, Löschen");
     }
     text
+}
+
+/// Telegram account that runs the bot and its database, named in `/hilfe`.
+pub const SUPPORT_CONTACT: &str = "@nilsee";
+
+/// Help text for `/hilfe`: every command `access` can use, the steps of a
+/// detailed entry, where the data is stored and whom to ask for help.
+///
+/// Commands and `SUPPORT_CONTACT` are never put in `<code>`: Telegram only
+/// makes them tappable in normal text. Paused users cannot save entries, so
+/// `/orgasmus` and the steps are replaced by `PAUSED_NOTICE`. The keyword step
+/// is only described if it exists (`has_keywords`).
+pub fn help_text(access: Access, has_keywords: bool) -> String {
+    let can_write = access.can_write();
+    let mut sections = vec![
+        "ℹ️ <b>Orgasmus-Tracker – Hilfe</b>".to_string(),
+        "📋 <b>Deine Befehle</b>\n<i>Tippe einen Befehl an, um ihn direkt zu senden.</i>"
+            .to_string(),
+    ];
+
+    if can_write {
+        sections.push(
+            "➕ /orgasmus\n\
+            Neuen Orgasmus eintragen:\n\
+            • <b>⚡ Einfach</b> speichert sofort mit aktuellem Datum und Uhrzeit.\n\
+            • <b>📝 Ausführlich</b> fragt dich Schritt für Schritt nach Details (siehe unten)."
+                .to_string(),
+        );
+    }
+    sections.push(format!(
+        "📖 /liste\nZeigt deine Einträge, die neuesten zuerst, 10 pro Seite.{}",
+        if can_write {
+            " Dort kannst du Einträge auch löschen."
+        } else {
+            ""
+        }
+    ));
+    sections.push(
+        "📊 /statistik\n\
+        Zeigt deine Auswertung: Anzahl, Serien und Pausen, Qualität, Zeit-Muster sowie \
+        deine Top-Orte, -Personen und -Stichworte."
+            .to_string(),
+    );
+    sections.push(
+        "📄 /export\nSchickt dir alle deine Einträge als CSV-Datei, z.B. für Excel.".to_string(),
+    );
+    sections.push(
+        "❌ /abbrechen\nBricht die laufende Eingabe ab, ohne etwas zu speichern.".to_string(),
+    );
+    sections.push("👋 /start\nZeigt die Begrüßung mit einer kurzen Übersicht.".to_string());
+    sections.push("ℹ️ /hilfe\nZeigt diese Hilfe.".to_string());
+    if access.is_admin() {
+        sections.push(
+            "🛠️ /admin\nÖffnet den Adminbereich: Nutzer, Anfragen, Pausieren, Löschen.".to_string(),
+        );
+    }
+    sections.push(
+        "<i>Geht auch:</i> /letzte und /list für die Liste, /stats für die Statistik, \
+        /help für die Hilfe, /cancel zum Abbrechen."
+            .to_string(),
+    );
+
+    if can_write {
+        sections.push(detailed_steps_help_text(has_keywords));
+    } else {
+        sections.push(PAUSED_NOTICE.to_string());
+    }
+
+    sections.push(format!(
+        "🔒 <i>Deine Daten werden in einer SQLite-Datenbank bei {0} gespeichert. \
+        Für weitere Hilfe schreib {0}.</i>",
+        SUPPORT_CONTACT
+    ));
+    sections.join("\n\n")
+}
+
+/// The part of `help_text` that explains the steps of a detailed entry.
+fn detailed_steps_help_text(has_keywords: bool) -> String {
+    let mut steps = vec![
+        (
+            "📅 Datum &amp; Uhrzeit",
+            "Tippe auf „Jetzt“ oder schick den Zeitpunkt als <code>TT.MM.JJJJ HH:MM</code>."
+                .to_string(),
+        ),
+        (
+            "👥 Begleitung",
+            "Warst du alleine oder mit anderen? Du kannst mehrere Personen auswählen und neue \
+            Namen als Nachricht schicken (mehrere mit Komma getrennt)."
+                .to_string(),
+        ),
+        (
+            "📍 Ort",
+            "Wähle einen deiner bisherigen Orte oder schick einen neuen als Nachricht.".to_string(),
+        ),
+        (
+            "⭐ Qualität",
+            "Bewerte von 1 bis 10 (10 = das Beste).".to_string(),
+        ),
+    ];
+    if has_keywords {
+        steps.push((
+            "🏷️ Stichworte",
+            "Wähle beliebig viele aus oder schick eigene als Nachricht (mehrere mit Komma \
+            getrennt)."
+                .to_string(),
+        ));
+    }
+    steps.push((
+        "📝 Beschreibung",
+        format!(
+            "Schick eine Notiz mit bis zu {} Zeichen. Danach ist der Eintrag gespeichert.",
+            MAX_DESCRIPTION_LENGTH
+        ),
+    ));
+
+    let steps = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, (title, text))| format!("<b>{}. {}</b>\n{}", idx + 1, title, text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (selections, suggested) = if has_keywords {
+        ("Personen und Stichworte", "Neue Namen, Orte und Stichworte")
+    } else {
+        ("Personen", "Neue Namen und Orte")
+    };
+
+    format!(
+        "📝 <b>So läuft ein ausführlicher Eintrag ab</b>\n\
+        <blockquote>{steps}</blockquote>\n\
+        • {selections} bestätigst du mit <b>➡️ Weiter</b>.\n\
+        • {suggested} schlägt dir der Bot bei späteren Einträgen wieder vor.\n\
+        • <b>✅ Fertigstellen</b> speichert in jedem Schritt sofort, was du bis dahin angegeben hast.\n\
+        • <b>❌ Abbruch</b> verwirft den Eintrag."
+    )
 }
 
 /// Notice for paused users who try to save or delete something.
@@ -852,25 +976,7 @@ pub async fn handle_command(
                 .await?;
         }
         Command::Hilfe | Command::Help => {
-            let text = "ℹ️ <b>Orgasmus-Tracker Hilfe</b>\n\n\
-                <b>Befehle:</b>\n\
-                • <code>/orgasmus</code>: Startet die geführte Eingabe.\n\
-                  - <b>Einfach:</b> Speichert sofort mit aktuellem Datum &amp; Uhrzeit.\n\
-                  - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10), Stichworten und Notizen.\n\
-                  - <b>Begleitung:</b> Bei <b>👥 Mit anderer Person</b> wählst du beliebig viele Personen per Button aus (☑️/⬜), \
-                  z.B. für einen Dreier, und tippst dann auf <b>➡️ Weiter</b>. Neue Namen schickst du als Nachricht (mehrere mit Komma getrennt): \
-                  Sie werden sofort ausgewählt und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst).\n\
-                  - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. \
-                  Eigene Stichworte schickst du einfach als Nachricht (mehrere mit Komma getrennt): Sie werden sofort ausgewählt \
-                  und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst). Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
-                  - In jedem Schritt kannst du mit <b>✅ Fertigstellen</b> vorzeitig speichern oder mit <b>❌ Abbruch</b> abbrechen.\n\n\
-                • <code>/liste</code> (oder <code>/letzte</code>): Zeigt die letzten 10 protokollierten Einträge an.\n\
-                • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an, \
-                  darunter die <b>Top Stichworte</b> mit Häufigkeit, Anteil an allen Einträgen mit Stichworten, \
-                  Ø Qualität samt Abweichung vom Gesamtschnitt sowie das Stichwort mit der besten Qualität (ab 3 Einträgen).\n\
-                • <code>/export</code>: Sendet alle deine Daten als CSV-Datei direkt in diesen Chat.\n\
-                • <code>/abbrechen</code>: Bricht den aktuellen Dialog ab.\n\n\
-                🔒 <i>Alle Daten werden lokal in deiner sicheren SQLite-Datenbank gespeichert.</i>";
+            let text = help_text(access, !config.keywords.is_empty());
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .with_retry()
@@ -901,20 +1007,7 @@ pub async fn handle_command(
         }
         Command::Liste | Command::Letzte | Command::List => {
             dialogue.exit().await?;
-            let entries = db.get_last_entries(user_id, 10).await?;
-            let text = format_entries_list_text(&entries);
-            if entries.is_empty() || !access.can_write() {
-                bot.send_message(msg.chat.id, text)
-                    .parse_mode(ParseMode::Html)
-                    .with_retry()
-                    .await?;
-            } else {
-                bot.send_message(msg.chat.id, text)
-                    .parse_mode(ParseMode::Html)
-                    .reply_markup(get_liste_main_keyboard())
-                    .with_retry()
-                    .await?;
-            }
+            crate::list::send_list(&bot, msg.chat.id, &db, user_id, access).await?;
         }
         Command::Statistik | Command::Stats => {
             dialogue.exit().await?;
@@ -1397,7 +1490,8 @@ async fn reject_stale_selection(
     Ok(true)
 }
 
-/// Handle all callback queries from inline buttons.
+/// Handle the buttons of the entry steps. The buttons of `/liste` and of the
+/// admin mode have their own handlers (see `crate::bot`).
 pub async fn handle_callback_query(
     bot: Bot,
     q: CallbackQuery,
@@ -1843,259 +1937,6 @@ pub async fn handle_callback_query(
         draft.keywords = Some(selected_keywords(&options, &selected));
 
         return edit_to_description_step(&bot, chat_id, message_id, &dialogue, draft).await;
-    }
-
-    // =========================================================================
-    // List & Deletion Handlers
-    // =========================================================================
-    if data == LIST_DELETE_MODE {
-        bot.answer_callback_query(q.id.clone()).with_retry().await?;
-        let current_state = dialogue.get().await?.unwrap_or_default();
-        let entries = db.get_last_entries(user_id, 10).await?;
-
-        // "🔙 Zurück zur Auswahl" keeps the selection of this message's prompt
-        let selected = restored_delete_selection(&current_state, message_id.0, &entries);
-        // Leaving a deletion prompt must not leave it executable
-        if matches!(current_state, State::DeleteConfirm { .. }) {
-            dialogue.exit().await?;
-        }
-
-        if entries.is_empty() {
-            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
-                .parse_mode(ParseMode::Html)
-                .with_retry()
-                .await?;
-            return Ok(());
-        }
-
-        let prompt = format!(
-            "{}\n\n👇 <b>Wähle die Nummern der Einträge aus, die du löschen möchtest:</b>",
-            format_entries_list_text(&entries)
-        );
-
-        bot.edit_message_text(chat_id, message_id, prompt)
-            .parse_mode(ParseMode::Html)
-            .reply_markup(get_liste_delete_select_keyboard(&entries, &selected))
-            .with_retry()
-            .await?;
-        return Ok(());
-    }
-
-    if let Some(entry_id_str) = data.strip_prefix(LIST_TOGGLE_PREFIX) {
-        if let Ok(entry_id) = entry_id_str.parse::<i64>() {
-            bot.answer_callback_query(q.id.clone()).with_retry().await?;
-            let entries = db.get_last_entries(user_id, 10).await?;
-
-            // Extract currently selected from the keyboard markup
-            let mut selected = BTreeSet::new();
-            if let Some(markup) = reg_msg.reply_markup() {
-                for row in &markup.inline_keyboard {
-                    for btn in row {
-                        if btn.text.starts_with("☑️") {
-                            if let teloxide::types::InlineKeyboardButtonKind::CallbackData(
-                                ref callback,
-                            ) = btn.kind
-                            {
-                                if let Some(id_str) = callback.strip_prefix(LIST_TOGGLE_PREFIX) {
-                                    if let Ok(id) = id_str.parse::<i64>() {
-                                        selected.insert(id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Toggle
-            if selected.contains(&entry_id) {
-                selected.remove(&entry_id);
-            } else {
-                selected.insert(entry_id);
-            }
-
-            // Keep only IDs that actually exist in entries
-            let valid_ids: BTreeSet<i64> = entries.iter().map(|e| e.id).collect();
-            selected = selected.intersection(&valid_ids).copied().collect();
-
-            bot.edit_message_reply_markup(chat_id, message_id)
-                .reply_markup(get_liste_delete_select_keyboard(&entries, &selected))
-                .with_retry()
-                .await?;
-        }
-        return Ok(());
-    }
-
-    if data == LIST_DELETE_CONFIRM {
-        let entries = db.get_last_entries(user_id, 10).await?;
-        let mut selected = BTreeSet::new();
-        if let Some(markup) = reg_msg.reply_markup() {
-            for row in &markup.inline_keyboard {
-                for btn in row {
-                    if btn.text.starts_with("☑️") {
-                        if let teloxide::types::InlineKeyboardButtonKind::CallbackData(
-                            ref callback,
-                        ) = btn.kind
-                        {
-                            if let Some(id_str) = callback.strip_prefix(LIST_TOGGLE_PREFIX) {
-                                if let Ok(id) = id_str.parse::<i64>() {
-                                    selected.insert(id);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if selected.is_empty() {
-            bot.answer_callback_query(q.id.clone())
-                .text("Bitte wähle mindestens einen Eintrag aus.")
-                .show_alert(true)
-                .with_retry()
-                .await?;
-            return Ok(());
-        }
-
-        bot.answer_callback_query(q.id.clone()).with_retry().await?;
-        let to_delete: Vec<&Entry> = entries
-            .iter()
-            .filter(|e| selected.contains(&e.id))
-            .collect();
-
-        if to_delete.is_empty() {
-            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
-                .parse_mode(ParseMode::Html)
-                .reply_markup(get_liste_main_keyboard())
-                .with_retry()
-                .await?;
-            return Ok(());
-        }
-
-        let ids: Vec<i64> = to_delete.iter().map(|e| e.id).collect();
-        let mut lines = vec![
-            "⚠️ <b>Sicherheitsabfrage</b>\n".to_string(),
-            format!(
-                "Möchtest du folgende(n) <b>{}</b> Eintrag/Einträge wirklich unwiderruflich löschen?\n",
-                to_delete.len()
-            ),
-        ];
-
-        for e in to_delete {
-            let ts_fmt = crate::utils::format_timestamp_display(&e.timestamp);
-            let etype = if e.r#type == "detailed" {
-                "Ausführlich"
-            } else {
-                "Einfach"
-            };
-            let mut extra = String::new();
-            if let Some(partner) = &e.partner_name {
-                let partner = truncate_text(partner, MAX_DELETE_PROMPT_PARTNER_LENGTH);
-                extra = format!(" (mit {})", html_escape::encode_text(&partner));
-            } else if let Some(company) = &e.company {
-                extra = format!(" ({})", html_escape::encode_text(company));
-            }
-            lines.push(format!(
-                "• 📅 <b>{}</b> – <i>{}</i>{}",
-                html_escape::encode_text(&ts_fmt),
-                etype,
-                extra
-            ));
-        }
-
-        // The prompt replaces the previous dialogue state (an entry step or an
-        // older prompt): remove that state's keyboard in another message, which
-        // would no longer act on it.
-        let current_state = dialogue.get().await?.unwrap_or_default();
-        if let Some(prev_msg_id) = current_state
-            .last_keyboard_msg_id()
-            .filter(|&id| id != message_id.0)
-        {
-            clear_previous_keyboard(&bot, chat_id, Some(prev_msg_id)).await;
-        }
-
-        bot.edit_message_text(chat_id, message_id, lines.join("\n"))
-            .parse_mode(ParseMode::Html)
-            .reply_markup(get_liste_delete_confirm_keyboard())
-            .with_retry()
-            .await?;
-
-        dialogue
-            .update(State::DeleteConfirm {
-                ids,
-                last_keyboard_msg_id: Some(message_id.0),
-            })
-            .await?;
-        return Ok(());
-    }
-
-    if data == LIST_DELETE_EXECUTE {
-        // Delete exactly the entries of this message's prompt as stored in the
-        // dialogue state; the message text is never parsed.
-        let current_state = dialogue.get().await?.unwrap_or_default();
-        let Some(ids) = confirmed_delete_ids(&current_state, message_id.0) else {
-            log::debug!(
-                "Ignoring delete confirmation from inactive message {} (current: {:?})",
-                message_id.0,
-                current_state.last_keyboard_msg_id()
-            );
-            bot.answer_callback_query(q.id.clone())
-                .text(DELETE_CONFIRM_INACTIVE_ALERT)
-                .show_alert(true)
-                .with_retry()
-                .await?;
-            return Ok(());
-        };
-
-        bot.answer_callback_query(q.id.clone()).with_retry().await?;
-        let deleted_count = db.delete_entries(ids, user_id).await?;
-        dialogue.exit().await?;
-
-        let remaining_entries = db.get_last_entries(user_id, 10).await?;
-        if remaining_entries.is_empty() {
-            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
-                .parse_mode(ParseMode::Html)
-                .with_retry()
-                .await?;
-        } else {
-            let new_text = format!(
-                "✅ <b>{} Eintrag/Einträge erfolgreich gelöscht.</b>\n\n{}",
-                deleted_count,
-                format_entries_list_text(&remaining_entries)
-            );
-            bot.edit_message_text(chat_id, message_id, new_text)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(get_liste_main_keyboard())
-                .with_retry()
-                .await?;
-        }
-        return Ok(());
-    }
-
-    if data == LIST_DELETE_CANCEL {
-        bot.answer_callback_query(q.id.clone()).with_retry().await?;
-        // A cancelled deletion prompt must not stay executable; an entry draft
-        // in progress is left alone.
-        if matches!(
-            dialogue.get().await?.unwrap_or_default(),
-            State::DeleteConfirm { .. }
-        ) {
-            dialogue.exit().await?;
-        }
-        let entries = db.get_last_entries(user_id, 10).await?;
-        if entries.is_empty() {
-            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&[]))
-                .parse_mode(ParseMode::Html)
-                .with_retry()
-                .await?;
-        } else {
-            bot.edit_message_text(chat_id, message_id, format_entries_list_text(&entries))
-                .parse_mode(ParseMode::Html)
-                .reply_markup(get_liste_main_keyboard())
-                .with_retry()
-                .await?;
-        }
-        return Ok(());
     }
 
     bot.answer_callback_query(q.id).with_retry().await?;

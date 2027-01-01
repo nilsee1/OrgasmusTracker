@@ -61,6 +61,38 @@ pub struct Entry {
     pub created_at: String,
 }
 
+/// Number of entries per page in `/liste`.
+pub const ENTRIES_PAGE_SIZE: usize = 10;
+
+/// One page of a user's entries for `/liste`, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntriesPage {
+    /// The entries of this page, at most `ENTRIES_PAGE_SIZE`.
+    pub entries: Vec<Entry>,
+    /// Index of this page, from 0.
+    pub page: usize,
+    /// Number of entries on all pages.
+    pub total: usize,
+}
+
+impl EntriesPage {
+    /// Number of pages (at least 1).
+    pub fn page_count(&self) -> usize {
+        self.total.div_ceil(ENTRIES_PAGE_SIZE).max(1)
+    }
+
+    /// Continuous number of the entry at `index` of this page: 1 to 10 on the
+    /// first page, 11 to 20 on the second one.
+    pub fn number(&self, index: usize) -> usize {
+        self.page * ENTRIES_PAGE_SIZE + index + 1
+    }
+
+    /// IDs of the entries of this page, in display order.
+    pub fn entry_ids(&self) -> Vec<i64> {
+        self.entries.iter().map(|entry| entry.id).collect()
+    }
+}
+
 /// Field values for inserting a new entry via `Database::add_entry`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NewEntry<'a> {
