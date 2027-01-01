@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use chrono::{Duration, TimeZone, Utc};
 use orgasmus_tracker::access::Access;
-use orgasmus_tracker::bot::{admin_commands, user_commands};
+use orgasmus_tracker::bot::menu_commands;
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
     add_typed_keywords, add_typed_partners, draft_for_finish, format_typed_keywords_reply,
@@ -2118,14 +2118,13 @@ fn commands_in(text: &str) -> BTreeSet<String> {
 
 #[test]
 fn help_lists_every_available_command_as_tappable_text() {
-    for (access, menu) in [
-        (Access::Approved, user_commands()),
-        (Access::Admin, admin_commands()),
-    ] {
+    for access in [Access::Approved, Access::Admin] {
         let text = help_text(access, true);
         let listed = commands_in(&text);
-        for command in menu {
+        for command in menu_commands() {
             assert!(listed.contains(&command.command), "{}", command.command);
+            // The menu is the same for everyone, so it must not offer /admin
+            assert_ne!(command.command, "admin");
         }
         assert!(listed.contains("start"));
         for command in &listed {

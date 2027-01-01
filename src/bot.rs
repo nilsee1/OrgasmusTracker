@@ -1,4 +1,4 @@
-//! The bot's update handler tree and its Telegram command menus.
+//! The bot's update handler tree and its Telegram command menu.
 //!
 //! Order of the checks for every update:
 //! 1. Chat type: only private chats reach anything that reads data.
@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use futures::stream::{self, StreamExt};
 use teloxide::dispatching::dialogue::InMemStorage;
 use teloxide::dispatching::UpdateFilterExt;
 use teloxide::prelude::*;
@@ -207,8 +208,9 @@ pub fn schema() -> UpdateHandler {
         .branch(my_chat_member_handler)
 }
 
-/// Commands in the Telegram menu of every user.
-pub fn user_commands() -> Vec<BotCommand> {
+/// Commands in the Telegram menu. It is the same for everyone, so `/admin` is
+/// not part of it; admins find it in `/hilfe`.
+pub fn menu_commands() -> Vec<BotCommand> {
     vec![
         BotCommand::new("orgasmus", "Neuen Orgasmus erfassen"),
         BotCommand::new("liste", "Deine Einträge anzeigen"),
@@ -219,37 +221,40 @@ pub fn user_commands() -> Vec<BotCommand> {
     ]
 }
 
-/// Commands in the Telegram menu of admins: the user commands plus /admin.
-pub fn admin_commands() -> Vec<BotCommand> {
-    let mut commands = user_commands();
-    commands.push(BotCommand::new("admin", "Adminbereich öffnen"));
-    commands
-}
-
-/// Register the command menus: the user commands for everyone, and in each
-/// admin's private chat additionally /admin.
-pub async fn register_commands(bot: &Bot, config: &Config) {
-    if let Err(e) = bot.set_my_commands(user_commands()).with_retry().await {
+/// Register the command menu and remove old admin menus.
+pub async fn register_commands(bot: &Bot, db: &Database) {
+    if let Err(e) = bot.set_my_commands(menu_commands()).with_retry().await {
         log::warn!("Konnte Bot-Befehle nicht registrieren: {}", e);
         return;
     }
     log::info!("Bot-Befehle erfolgreich im Telegram-Menü registriert.");
 
-    for &admin_id in &config.admin_user_ids {
-        if let Err(e) = bot
-            .set_my_commands(admin_commands())
-            .scope(BotCommandScope::Chat {
-                chat_id: Recipient::Id(ChatId(admin_id)),
-            })
-            .with_retry()
-            .await
-        {
-            log::warn!(
-                "Konnte das Admin-Menü für {} nicht registrieren (der Admin muss dem Bot \
-                zuerst einmal schreiben): {}",
-                admin_id,
-                e
-            );
-        }
+    match db.list_user_ids().await {
+        Ok(user_ids) => remove_personal_menus(bot, user_ids).await,
+        Err(e) => log::warn!("Konnte alte Admin-Menüs nicht entfernen: {}", e),
     }
+}
+
+/// Delete the menus of single chats, which hide the one for everyone.
+///
+/// The versions 1.5.0 to 1.5.4 set such a menu with `/admin` for every ID in
+/// `ALLOWED_USER_IDS`. Telegram keeps it until it is deleted, even if the user
+/// is not an admin any more. Nobody else has one, and deleting a menu that
+/// does not exist is no error, so this simply covers all users. Not retried,
+/// because it runs again at the next start.
+async fn remove_personal_menus(bot: &Bot, user_ids: Vec<i64>) {
+    stream::iter(user_ids)
+        .for_each_concurrent(5, |user_id| async move {
+            let scope = BotCommandScope::Chat {
+                chat_id: Recipient::Id(ChatId(user_id)),
+            };
+            if let Err(e) = bot.delete_my_commands().scope(scope).await {
+                log::info!(
+                    "Konnte das alte Menü von Nutzer {} nicht entfernen: {}",
+                    user_id,
+                    e
+                );
+            }
+        })
+        .await;
 }
