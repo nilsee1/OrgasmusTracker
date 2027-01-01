@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use orgasmus_tracker::database::{Database, DbError};
 use orgasmus_tracker::models::{KeywordStatItem, NewEntry, RankedStatItem, ENTRIES_PAGE_SIZE};
 use sqlx::sqlite::SqlitePoolOptions;
@@ -27,33 +29,49 @@ async fn test_init_db() {
     assert!(res.is_ok());
 }
 
-#[tokio::test]
+/// Close the database while connections are still on their way back to the
+/// pool: after one write, and after several queries at the same time. Many
+/// rounds, because whether a connection is missed depends on the timing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_close_leaves_a_single_complete_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tracker.db");
-    let db = Database::connect(path.to_str().unwrap()).await.unwrap();
-    for day in 1..=20 {
-        db.add_entry(NewEntry {
-            user_id: 123,
-            entry_type: "simple",
-            timestamp: &format!("2026-10-{day:02} 18:30"),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    }
-    assert!(dir.path().join("tracker.db-wal").exists());
-    db.close().await;
+    for round in 0..60 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracker.db");
+        let db = Arc::new(Database::connect(path.to_str().unwrap()).await.unwrap());
+        for day in 1..=3 {
+            db.add_entry(NewEntry {
+                user_id: 123,
+                entry_type: "simple",
+                timestamp: &format!("2026-10-{day:02} 18:30"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+        if round % 2 == 0 {
+            let queries: Vec<_> = (0..8)
+                .map(|_| {
+                    let db = Arc::clone(&db);
+                    tokio::spawn(async move { db.get_all_entries(123).await.unwrap().len() })
+                })
+                .collect();
+            for query in queries {
+                assert_eq!(query.await.unwrap(), 3);
+            }
+        }
+        assert!(dir.path().join("tracker.db-wal").exists());
+        db.close().await;
 
-    let files: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|file| file.unwrap().file_name())
-        .collect();
-    assert_eq!(files, ["tracker.db"]);
-    let copy = dir.path().join("backup.db");
-    std::fs::copy(&path, &copy).unwrap();
-    let backup = Database::connect(copy.to_str().unwrap()).await.unwrap();
-    assert_eq!(backup.get_all_entries(123).await.unwrap().len(), 20);
+        let files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        assert_eq!(files, ["tracker.db"], "round {round}");
+        let copy = dir.path().join("backup.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let backup = Database::connect(copy.to_str().unwrap()).await.unwrap();
+        assert_eq!(backup.get_all_entries(123).await.unwrap().len(), 3);
+    }
 }
 
 #[tokio::test]

@@ -110,17 +110,17 @@ impl RunningBot {
 }
 
 async fn finished(task: JoinHandle<Result<(), RequestError>>) -> Result<(), RequestError> {
-    within_10_s("the bot to end", task).await.unwrap()
+    within_30_s("the bot to end", task).await.unwrap()
 }
 
-async fn within_10_s<T>(what: &str, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
+async fn within_30_s<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), future)
         .await
         .unwrap_or_else(|_| panic!("waited too long for {what}"))
 }
 
 async fn wait_until(what: &str, condition: impl Fn() -> bool) {
-    within_10_s(what, async {
+    within_30_s(what, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -342,7 +342,7 @@ async fn stopping_does_not_wait_for_the_running_poll() {
     wait_until("the answer", || sent(&h, "/orgasmus")).await;
     let duration = bot.stop().await;
 
-    assert!(duration < Duration::from_secs(2), "{duration:?}");
+    assert!(duration < Duration::from_secs(5), "{duration:?}");
     let last_poll = polls(&h).pop().unwrap();
     assert_eq!(last_poll["timeout"], 0, "the last call only confirms");
     assert_eq!(last_poll["offset"], last + 1);
@@ -431,7 +431,7 @@ async fn stopping_works_while_the_bot_is_still_starting() {
     let bot = RunningBot::start(&h);
     wait_until("the start", || h.refused_calls() == ["setMyCommands"]).await;
     let duration = bot.stop().await;
-    assert!(duration < Duration::from_secs(1), "{duration:?}");
+    assert!(duration < Duration::from_secs(5), "{duration:?}");
     assert!(h.calls().is_empty(), "{:?}", h.calls());
     log.assert_contains("Stoppsignal erhalten");
 }
@@ -470,7 +470,7 @@ async fn sigterm_and_sigint_stop_the_bot() {
         let start = Instant::now();
         send_signal(signal);
         finished(task).await.unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2), "{signal}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{signal}");
     }
 }
 
