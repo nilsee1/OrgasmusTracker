@@ -4,7 +4,7 @@ use orgasmus_tracker::config::{
 use orgasmus_tracker::handlers::{get_location_prompt_text, get_partners_prompt_text};
 use orgasmus_tracker::keyboards::*;
 use orgasmus_tracker::models::{
-    Entry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH, MAX_KEYWORD_LENGTH,
+    MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH, MAX_KEYWORD_LENGTH,
     MAX_LOCATION_LENGTH, MAX_PARTNER_NAME_LENGTH, MAX_SHOWN_KEYWORDS, MAX_SHOWN_PARTNERS,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -251,57 +251,6 @@ fn test_keyboards_structure() {
     assert_eq!(quality_kb.inline_keyboard.len(), 3);
     assert_eq!(quality_kb.inline_keyboard[0].len(), 5);
     assert_eq!(quality_kb.inline_keyboard[1].len(), 5);
-
-    // Delete mode keyboard
-    let entries = vec![
-        Entry {
-            id: 10,
-            user_id: 1,
-            r#type: "simple".to_string(),
-            timestamp: "2026-10-19 12:00".to_string(),
-            company: None,
-            partner_name: None,
-            location: None,
-            quality: None,
-            keywords: None,
-            description: None,
-            created_at: "now".to_string(),
-        },
-        Entry {
-            id: 20,
-            user_id: 1,
-            r#type: "simple".to_string(),
-            timestamp: "2026-10-19 13:00".to_string(),
-            company: None,
-            partner_name: None,
-            location: None,
-            quality: None,
-            keywords: None,
-            description: None,
-            created_at: "now".to_string(),
-        },
-    ];
-
-    let mut selected = BTreeSet::new();
-    let select_kb_empty = get_liste_delete_select_keyboard(&entries, &selected);
-    // 2 entries in row 1, 1 cancel row -> 2 rows
-    assert_eq!(select_kb_empty.inline_keyboard.len(), 2);
-    assert!(select_kb_empty.inline_keyboard[0][0].text.contains("⬜ 1"));
-
-    selected.insert(10);
-    let select_kb_selected = get_liste_delete_select_keyboard(&entries, &selected);
-    // 2 entries in row 1, 1 confirm row, 1 cancel row -> 3 rows
-    assert_eq!(select_kb_selected.inline_keyboard.len(), 3);
-    assert!(select_kb_selected.inline_keyboard[0][0]
-        .text
-        .contains("☑️ 1"));
-    assert!(select_kb_selected.inline_keyboard[1][0]
-        .text
-        .contains("🗑️ Auswahl löschen (1)"));
-
-    // Confirm dialog keyboard
-    let confirm_kb = get_liste_delete_confirm_keyboard();
-    assert_eq!(confirm_kb.inline_keyboard.len(), 2);
 }
 
 #[test]

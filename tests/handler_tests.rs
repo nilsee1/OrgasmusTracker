@@ -5,14 +5,13 @@ use orgasmus_tracker::access::Access;
 use orgasmus_tracker::bot::{admin_commands, user_commands};
 use orgasmus_tracker::database::Database;
 use orgasmus_tracker::handlers::{
-    add_typed_keywords, add_typed_partners, confirmed_delete_ids, draft_for_finish,
-    format_typed_keywords_reply, format_typed_partners_reply, format_user_log_fields,
-    format_user_log_identifier, get_location_prompt_text, get_partners_prompt_text, help_text,
-    is_allowed_chat_type, is_bot_added_to_group, is_callback_from_allowed_chat,
-    is_command_for_this_bot, is_current_keyboard, keyword_options, parse_keyword_toggle_index,
-    parse_partner_toggle_index, prepare_keywords_step, prepare_location_step, prepare_partner_step,
-    resolve_suggestion_index, restored_delete_selection, selected_keywords, selected_partners,
-    state_after_quality, Command, State, TypedSelection, DELETE_CONFIRM_INACTIVE_ALERT,
+    add_typed_keywords, add_typed_partners, draft_for_finish, format_typed_keywords_reply,
+    format_typed_partners_reply, format_user_log_fields, format_user_log_identifier,
+    get_location_prompt_text, get_partners_prompt_text, help_text, is_allowed_chat_type,
+    is_bot_added_to_group, is_callback_from_allowed_chat, is_command_for_this_bot,
+    is_current_keyboard, keyword_options, parse_keyword_toggle_index, parse_partner_toggle_index,
+    prepare_keywords_step, prepare_location_step, prepare_partner_step, resolve_suggestion_index,
+    selected_keywords, selected_partners, state_after_quality, Command, State, TypedSelection,
     ENTRY_INACTIVE_ALERT, GROUP_CHAT_NOTICE, KEYWORDS_FOLLOW_UP_PROMPT, KEYWORDS_PROMPT_TEXT,
     KEYWORDS_TEXT_HINT, PARTNERS_FOLLOW_UP_PROMPT, PARTNERS_TEXT_HINT, PAUSED_NOTICE,
     SELECTION_INACTIVE_ALERT, SELECTION_STALE_MESSAGE_ALERT, SUPPORT_CONTACT,
@@ -21,6 +20,9 @@ use orgasmus_tracker::handlers::{
 use orgasmus_tracker::keyboards::{
     get_keywords_keyboard, get_partners_keyboard, ACTION_CANCEL, ACTION_FINISH, KEYWORDS_DONE,
     KEYWORD_TOGGLE_PREFIX, LOCATION_MANUAL, LOCATION_PREFIX, PARTNERS_DONE, PARTNER_TOGGLE_PREFIX,
+};
+use orgasmus_tracker::list::{
+    confirmed_delete_ids, restored_delete_selection, DELETE_CONFIRM_INACTIVE_ALERT,
 };
 use orgasmus_tracker::models::{
     DraftEntry, Entry, NewEntry, MAX_CUSTOM_KEYWORDS, MAX_DEFAULT_KEYWORDS, MAX_DESCRIPTION_LENGTH,

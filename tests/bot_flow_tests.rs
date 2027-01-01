@@ -6,7 +6,7 @@ mod common;
 use common::{ApiFailure, Harness, TgUser};
 use orgasmus_tracker::access::UserStatus;
 use orgasmus_tracker::admin::{AdminAction, ACCESS_REQUEST};
-use orgasmus_tracker::keyboards::{ACTION_FINISH, LIST_DELETE_EXECUTE, TYPE_SIMPLE};
+use orgasmus_tracker::keyboards::{ACTION_FINISH, TYPE_SIMPLE};
 use orgasmus_tracker::models::NewEntry;
 
 const ADMIN_ID: i64 = 1001;
@@ -170,7 +170,7 @@ async fn approved_user_gets_full_access_to_own_data_only() {
     let mark = h.mark();
     h.send_text(&user, "/liste").await;
     let list = h.texts_since(mark, user.id).join("\n");
-    assert!(list.contains("Deine letzten 2 Einträge"), "{list}");
+    assert!(list.contains("(2 gesamt)"), "{list}");
     assert!(h.find_button(user.id, "Einträge löschen").is_some());
 
     let mark = h.mark();
@@ -485,7 +485,7 @@ async fn paused_user_can_read_but_not_write_and_no_data_is_deleted() {
     let mark = h.mark();
     h.send_text(&user, "/liste").await;
     let list = h.texts_since(mark, user.id).join("\n");
-    assert!(list.contains("Deine letzten 2 Einträge"), "{list}");
+    assert!(list.contains("(2 gesamt)"), "{list}");
     assert!(list.contains("GEHEIMORT"), "own data stays visible");
     assert!(h.find_button(user.id, "Einträge löschen").is_none());
 
@@ -506,7 +506,7 @@ async fn paused_user_can_read_but_not_write_and_no_data_is_deleted() {
         "LIST_DEL_MODE".to_string(),
         format!("LIST_TOGGLE_{}", entry_id),
         "LIST_DEL_CONFIRM".to_string(),
-        LIST_DELETE_EXECUTE.to_string(),
+        "LIST_DEL_EXEC".to_string(),
     ] {
         h.press_raw(&user, 1, &data).await;
     }
@@ -816,7 +816,7 @@ async fn migration_keeps_existing_data_and_assigns_it_to_the_previous_users() {
     let mark = h.mark();
     h.send_text(&admin, "/liste").await;
     let list = h.texts_since(mark, ADMIN_ID).join("\n");
-    assert!(list.contains("Deine letzten 2 Einträge"), "{list}");
+    assert!(list.contains("(2 gesamt)"), "{list}");
     assert!(list.contains("Zuhause"));
     let mark = h.mark();
     h.send_text(&admin, "/statistik").await;
@@ -828,7 +828,7 @@ async fn migration_keeps_existing_data_and_assigns_it_to_the_previous_users() {
     let former = TgUser::new(4242, "Früher", Some("frueher"));
     let mark = h.mark();
     h.send_text(&former, "/liste").await;
-    assert!(h.sent_since_contains(mark, 4242, "Deine letzten 1 Einträge"));
+    assert!(h.sent_since_contains(mark, 4242, "(1 gesamt)"));
     assert!(h.sent_since_contains(mark, 4242, "01.10.2026"));
     let mark = h.mark();
     h.send_text(&former, "/orgasmus").await;
@@ -936,7 +936,7 @@ async fn list_and_deletion_work_with_ten_entries_of_maximum_length() {
     // The simulated API refuses messages that are too long, like Telegram
     let mark = h.mark();
     h.send_text(&user, "/liste").await;
-    assert!(h.sent_since_contains(mark, user.id, "Deine letzten 10 Einträge"));
+    assert!(h.sent_since_contains(mark, user.id, "(11 gesamt) – Seite 1/2"));
     h.press(&user, "Einträge löschen").await;
     assert!(h.sent_since_contains(mark, user.id, "Wähle die Nummern"));
     for number in 1..=10 {

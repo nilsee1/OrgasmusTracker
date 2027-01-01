@@ -8,8 +8,8 @@
 //! 3. Users without read access (unknown, pending, rejected) only get the
 //!    access request flow.
 //! 4. Admin buttons go to the admin mode, which checks the admin role again.
-//! 5. Paused users can use read-only commands; every other button and every
-//!    dialogue message is refused.
+//! 5. Paused users can use read-only commands and turn the pages of `/liste`;
+//!    every other button and every dialogue message is refused.
 //! 6. Everything else goes to the regular handlers.
 
 use std::sync::Arc;
@@ -33,6 +33,7 @@ use crate::handlers::{
     handle_non_private_callback, handle_non_private_message, handle_partners_message,
     is_allowed_chat_type, is_callback_from_allowed_chat, Command, State,
 };
+use crate::list::{handle_list_callback, is_show_page_callback, LIST_PREFIX};
 use crate::telegram::RetryExt;
 
 pub type HandlerError = Box<dyn std::error::Error + Send + Sync>;
@@ -177,7 +178,16 @@ pub fn schema() -> UpdateHandler {
                 .endpoint(handle_admin_callback),
         )
         .branch(
+            // Only reads data, so it comes before the check for paused users
+            dptree::filter(|q: CallbackQuery| is_show_page_callback(&q))
+                .endpoint(handle_list_callback),
+        )
+        .branch(
             dptree::filter(|access: Access| !access.can_write()).endpoint(handle_paused_callback),
+        )
+        .branch(
+            dptree::filter(|q: CallbackQuery| callback_data_starts_with(&q, LIST_PREFIX))
+                .endpoint(handle_list_callback),
         )
         .branch(dptree::endpoint(handle_callback_query));
 
@@ -201,7 +211,7 @@ pub fn schema() -> UpdateHandler {
 pub fn user_commands() -> Vec<BotCommand> {
     vec![
         BotCommand::new("orgasmus", "Neuen Orgasmus erfassen"),
-        BotCommand::new("liste", "Letzte 10 Einträge anzeigen"),
+        BotCommand::new("liste", "Deine Einträge anzeigen"),
         BotCommand::new("statistik", "Persönliche Statistiken anzeigen"),
         BotCommand::new("export", "Alle Daten als CSV exportieren"),
         BotCommand::new("hilfe", "Hilfe und Befehle anzeigen"),

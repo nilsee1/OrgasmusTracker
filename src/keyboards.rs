@@ -1,6 +1,6 @@
-//! Inline keyboard generators and callback constants for the bot.
+//! Inline keyboard generators and callback constants for the entry steps.
 
-use crate::models::{Entry, MAX_SHOWN_KEYWORDS, MAX_SHOWN_PARTNERS};
+use crate::models::{MAX_SHOWN_KEYWORDS, MAX_SHOWN_PARTNERS};
 use std::collections::BTreeSet;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
@@ -33,12 +33,6 @@ pub const KEYWORD_SHORT_LABEL_LENGTH: usize = 12;
 
 pub const ACTION_FINISH: &str = "ACTION_FINISH";
 pub const ACTION_CANCEL: &str = "ACTION_CANCEL";
-
-pub const LIST_DELETE_MODE: &str = "LIST_DEL_MODE";
-pub const LIST_TOGGLE_PREFIX: &str = "LIST_TOGGLE_";
-pub const LIST_DELETE_CONFIRM: &str = "LIST_DEL_CONFIRM";
-pub const LIST_DELETE_EXECUTE: &str = "LIST_DEL_EXEC";
-pub const LIST_DELETE_CANCEL: &str = "LIST_DEL_CANCEL";
 
 pub fn get_choose_type_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
@@ -248,58 +242,4 @@ pub fn get_description_keyboard() -> InlineKeyboardMarkup {
         InlineKeyboardButton::callback("✅ Fertigstellen", ACTION_FINISH),
         InlineKeyboardButton::callback("❌ Abbruch", ACTION_CANCEL),
     ]])
-}
-
-pub fn get_liste_main_keyboard() -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
-        "🗑️ Einträge löschen",
-        LIST_DELETE_MODE,
-    )]])
-}
-
-pub fn get_liste_delete_select_keyboard(
-    entries: &[Entry],
-    selected_ids: &BTreeSet<i64>,
-) -> InlineKeyboardMarkup {
-    let mut buttons = Vec::new();
-
-    for (idx, entry) in entries.iter().enumerate() {
-        let is_selected = selected_ids.contains(&entry.id);
-        let icon = if is_selected { "☑️" } else { "⬜" };
-        let text = format!("{} {}", icon, idx + 1);
-        buttons.push(InlineKeyboardButton::callback(
-            text,
-            format!("{}{}", LIST_TOGGLE_PREFIX, entry.id),
-        ));
-    }
-
-    let mut rows: Vec<Vec<InlineKeyboardButton>> =
-        buttons.chunks(5).map(|chunk| chunk.to_vec()).collect();
-
-    if !selected_ids.is_empty() {
-        rows.push(vec![InlineKeyboardButton::callback(
-            format!("🗑️ Auswahl löschen ({})", selected_ids.len()),
-            LIST_DELETE_CONFIRM,
-        )]);
-    }
-
-    rows.push(vec![InlineKeyboardButton::callback(
-        "❌ Abbrechen",
-        LIST_DELETE_CANCEL,
-    )]);
-
-    InlineKeyboardMarkup::new(rows)
-}
-
-pub fn get_liste_delete_confirm_keyboard() -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback(
-            "✅ Ja, endgültig löschen",
-            LIST_DELETE_EXECUTE,
-        )],
-        vec![
-            InlineKeyboardButton::callback("🔙 Zurück zur Auswahl", LIST_DELETE_MODE),
-            InlineKeyboardButton::callback("❌ Abbrechen", LIST_DELETE_CANCEL),
-        ],
-    ])
 }

@@ -1,5 +1,5 @@
 use orgasmus_tracker::database::{Database, DbError};
-use orgasmus_tracker::models::{KeywordStatItem, NewEntry, RankedStatItem};
+use orgasmus_tracker::models::{KeywordStatItem, NewEntry, RankedStatItem, ENTRIES_PAGE_SIZE};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use tempfile::NamedTempFile;
@@ -129,10 +129,10 @@ async fn test_invalid_quality_raises_error() {
 }
 
 #[tokio::test]
-async fn test_get_last_entries_ordering_and_limit() {
+async fn test_get_entries_page_ordering() {
     let (db, _tmp) = create_test_db().await;
 
-    for i in 1..=5 {
+    for i in [2, 5, 1, 4, 3] {
         db.add_entry(NewEntry {
             user_id: 300,
             entry_type: "simple",
@@ -143,11 +143,76 @@ async fn test_get_last_entries_ordering_and_limit() {
         .unwrap();
     }
 
-    let entries = db.get_last_entries(300, 3).await.unwrap();
-    assert_eq!(entries.len(), 3);
-    assert_eq!(entries[0].timestamp, "2026-10-19 15:00");
-    assert_eq!(entries[1].timestamp, "2026-10-19 14:00");
-    assert_eq!(entries[2].timestamp, "2026-10-19 13:00");
+    let page = db.get_entries_page(300, 0).await.unwrap();
+    assert_eq!((page.page, page.total, page.page_count()), (0, 5, 1));
+    let timestamps: Vec<&str> = page.entries.iter().map(|e| e.timestamp.as_str()).collect();
+    assert_eq!(
+        timestamps,
+        [
+            "2026-10-19 15:00",
+            "2026-10-19 14:00",
+            "2026-10-19 13:00",
+            "2026-10-19 12:00",
+            "2026-10-19 11:00"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_get_entries_page_contains_every_entry_exactly_once() {
+    let (db, _tmp) = create_test_db().await;
+
+    for (count, pages) in [(0, 1), (1, 1), (9, 1), (10, 1), (11, 2), (20, 2), (21, 3)] {
+        let user_id = 3000 + count;
+        for i in 0..count {
+            // Groups of three entries in the same minute: the ID decides
+            db.add_entry(NewEntry {
+                user_id,
+                entry_type: "simple",
+                timestamp: &format!("2026-10-19 10:{:02}", i / 3),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            // Entries of another user in between never appear on a page
+            db.add_entry(NewEntry {
+                user_id: 9999,
+                entry_type: "simple",
+                timestamp: &format!("2026-10-19 10:{:02}", i / 3),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+
+        let mut ids = Vec::new();
+        for page_index in 0..pages {
+            let page = db.get_entries_page(user_id, page_index).await.unwrap();
+            assert_eq!(page.page, page_index);
+            assert_eq!(page.page_count(), pages);
+            assert_eq!(page.total, count as usize);
+            assert!(page.entries.len() <= ENTRIES_PAGE_SIZE);
+            assert!(page.entries.iter().all(|e| e.user_id == user_id));
+            ids.extend(page.entry_ids());
+        }
+        // The same entries as in the export, in reverse order
+        let mut all: Vec<i64> = db
+            .get_all_entries(user_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        all.reverse();
+        assert_eq!(ids, all, "{count} entries");
+
+        // A page after the last one is the last page
+        let last = db.get_entries_page(user_id, pages - 1).await.unwrap();
+        for page_index in [pages, pages + 7, usize::MAX] {
+            let page = db.get_entries_page(user_id, page_index).await.unwrap();
+            assert_eq!(page, last);
+        }
+    }
 }
 
 #[tokio::test]
@@ -178,7 +243,7 @@ async fn test_isolation_between_users() {
     assert!(db.get_entry_by_id(id_b, 111).await.unwrap().is_none());
     assert!(db.get_entry_by_id(id_a, 222).await.unwrap().is_none());
 
-    let entries_a = db.get_last_entries(111, 10).await.unwrap();
+    let entries_a = db.get_entries_page(111, 0).await.unwrap().entries;
     assert_eq!(entries_a.len(), 1);
     assert_eq!(entries_a[0].id, id_a);
 }
@@ -250,7 +315,7 @@ async fn test_delete_entries_batch() {
     let deleted = db.delete_entries(&[id1, id2], 600).await.unwrap();
     assert_eq!(deleted, 2);
 
-    let remaining = db.get_last_entries(600, 10).await.unwrap();
+    let remaining = db.get_entries_page(600, 0).await.unwrap().entries;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, id3);
 }
@@ -528,7 +593,7 @@ async fn test_migration_adds_location_column() {
     let db = Database::connect(&db_path).await.unwrap();
 
     // Check that legacy entry can be read and location is None
-    let entries = db.get_last_entries(1, 10).await.unwrap();
+    let entries = db.get_entries_page(1, 0).await.unwrap().entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].location, None);
     // The keywords column is migrated in the same run
@@ -1694,8 +1759,8 @@ async fn test_add_entry_with_keywords_round_trip() {
     assert_eq!(entry.keywords.as_deref(), Some("Entspannt, Romantisch"));
     assert_eq!(entry.quality, Some(8));
 
-    // get_last_entries and get_all_entries select the keywords column as well
-    let last = db.get_last_entries(900, 10).await.unwrap();
+    // get_entries_page and get_all_entries select the keywords column as well
+    let last = db.get_entries_page(900, 0).await.unwrap().entries;
     assert_eq!(last[0].keywords.as_deref(), Some("Entspannt, Romantisch"));
     let all = db.get_all_entries(900).await.unwrap();
     assert_eq!(all[0].keywords.as_deref(), Some("Entspannt, Romantisch"));
@@ -2217,7 +2282,7 @@ async fn test_delete_entries_same_timestamp_deletes_only_given_id() {
     assert!(db.get_entry_by_id(delete, 940).await.unwrap().is_none());
     assert!(keyword_rows(db.pool(), delete).await.is_empty());
 
-    let remaining = db.get_last_entries(940, 10).await.unwrap();
+    let remaining = db.get_entries_page(940, 0).await.unwrap().entries;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, keep);
     assert_eq!(remaining[0].timestamp, timestamp);
@@ -3041,7 +3106,8 @@ async fn test_add_entry_with_several_partners_writes_joined_column_and_rows() {
 
     // /liste and the CSV export show all persons
     let all = db.get_all_entries(960).await.unwrap();
-    let list = orgasmus_tracker::utils::format_entries_list_text(&all);
+    let page = db.get_entries_page(960, 0).await.unwrap();
+    let list = orgasmus_tracker::utils::format_entries_list_text(&page);
     assert!(list.contains("👥 Begleitung: Mit Julia, Alex, Sam"));
     let csv = String::from_utf8(orgasmus_tracker::utils::generate_csv_export(&all)).unwrap();
     assert!(csv.contains(";Mit anderer Person;Julia, Alex, Sam;"));

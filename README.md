@@ -51,7 +51,7 @@ Aktuelle Version: **1.5.3** (siehe [Versionshistorie](#-versionshistorie)).
 - **👥 Mehrere Personen pro Eintrag:** Nach „Mit anderer Person“ lassen sich beliebig viele Personen an- und abwählen, z.B. für einen Dreier. Neue Namen werden einfach eingetippt.
 - **🏷️ Stichworte:** bis zu 5 vordefinierte Stichworte aus der Konfiguration plus bis zu 10 eigene, die man ebenfalls einfach eintippt.
 - **💡 Lernende Vorschläge:** Orte, Personen und eigene Stichworte werden aus den eigenen bisherigen Einträgen vorgeschlagen, die häufigsten zuerst.
-- **📜 Verlauf mit Löschfunktion:** die letzten 10 Einträge, mit Mehrfachauswahl und Sicherheitsabfrage zum Löschen.
+- **📜 Verlauf mit Löschfunktion:** alle Einträge zum Durchblättern (10 pro Seite), mit Mehrfachauswahl und Sicherheitsabfrage zum Löschen.
 - **📈 Statistiken:** Zeiträume, Begleitung, Ø Qualität, Serien und Pausen, Wochentage und Tageszeiten, Top Orte, Top Partner, Top Stichworte.
 - **📄 CSV-Export:** alle eigenen Einträge als Excel-taugliche CSV-Datei direkt im Chat.
 - **👥 Mehrere Nutzer:** Neue Nutzer fragen direkt im Bot eine Freischaltung an; ein Admin nimmt sie per Button an oder lehnt sie ab. Keine User-IDs mehr in der `.env` pflegen.
@@ -71,7 +71,7 @@ Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert
 | :--- | :--- | :--- |
 | `/start` | – | Begrüßung mit Befehlsübersicht. Beendet einen laufenden Dialog. |
 | `/orgasmus` | – | Startet einen neuen Eintrag (einfach oder ausführlich). Ein laufender Eintrag wird dabei verworfen. |
-| `/liste` | `/letzte`, `/list` | Zeigt die letzten 10 Einträge, mit Löschfunktion. |
+| `/liste` | `/letzte`, `/list` | Zeigt alle Einträge seitenweise (10 pro Seite, neueste zuerst), mit Löschfunktion. |
 | `/statistik` | `/stats` | Zeigt persönliche Statistiken. |
 | `/export` | – | Schickt alle eigenen Einträge als CSV-Datei. |
 | `/hilfe` | `/help` | Zeigt alle für dich verfügbaren Befehle zum Antippen, die Schritte des ausführlichen Eintrags und den Ansprechpartner (`SUPPORT_CONTACT` in `src/handlers.rs`). |
@@ -239,14 +239,14 @@ Ein Eintrag ist immer „ausführlich“, sobald „📝 Ausführlich“ gewähl
 
 ### Verlauf und Löschen (`/liste`)
 
-`/liste` (oder `/letzte`, `/list`) zeigt deine letzten 10 Einträge, die neuesten zuerst:
+`/liste` (oder `/letzte`, `/list`) zeigt deine Einträge, die neuesten zuerst, 10 pro Seite:
 
 ```text
-📊 Deine letzten 2 Einträge:
+📊 Deine Einträge (12 gesamt) – Seite 2/2
 
-1. 📅 13.12.2026 um 09:30 Uhr (Einfach)
+11. 📅 13.12.2026 um 09:30 Uhr (Einfach)
 
-2. 📅 12.12.2026 um 22:15 Uhr (Ausführlich)
+12. 📅 12.12.2026 um 22:15 Uhr (Ausführlich)
    👥 Begleitung: Mit Julia, Alex
    📍 Ort: Zuhause
    ⭐ Qualität: 9/10
@@ -254,18 +254,23 @@ Ein Eintrag ist immer „ausführlich“, sobald „📝 Ausführlich“ gewähl
    📝 Notiz: Schön
 ```
 
-Eine Telegram-Nachricht darf höchstens 4096 Zeichen lang sein. Wird die Liste länger (z.B. durch zehn lange Notizen), kürzt der Bot die längsten Angaben so weit wie nötig mit „…“ und weist darunter darauf hin. Gespeichert bleibt alles vollständig; `/export` enthält die ungekürzten Texte.
+**Blättern:** Gibt es mehr als 10 Einträge, wechselst du mit **◀️ Zurück** und **Weiter ▶️** die Seite. Die Nummern laufen durch: Seite 1 zeigt 1–10, Seite 2 zeigt 11–20 und so weiter. Nummer 1 ist immer der neueste Eintrag.
+
+Eine Telegram-Nachricht darf höchstens 4096 Zeichen lang sein. Wird eine Seite länger (z.B. durch zehn lange Notizen), kürzt der Bot die längsten Angaben so weit wie nötig mit „…“ und weist darunter darauf hin. Gespeichert bleibt alles vollständig; `/export` enthält die ungekürzten Texte.
 
 **Einträge löschen:**
 
-1. **🗑️ Einträge löschen** antippen. Unter der Liste erscheinen nummerierte Buttons (`⬜ 1` … `⬜ 10`, fünf pro Zeile).
+1. Zur gewünschten Seite blättern und **🗑️ Einträge löschen** antippen. Unter der Liste erscheinen die Nummern dieser Seite als Buttons (z.B. `⬜ 11` … `⬜ 20`, fünf pro Zeile). Löschen lassen sich immer nur Einträge der angezeigten Seite, also höchstens 10 auf einmal. Zum Blättern erst **❌ Abbrechen**; die Auswahl wird dabei verworfen.
 2. Die Einträge auswählen, die weg sollen (`☑️`). Sobald mindestens einer ausgewählt ist, erscheint **🗑️ Auswahl löschen (n)**.
-3. Es folgt eine **Sicherheitsabfrage**, die jeden ausgewählten Eintrag mit Datum, Typ und Begleitung auflistet:
+3. Es folgt eine **Sicherheitsabfrage**, die jeden ausgewählten Eintrag mit Nummer, Datum, Typ und Begleitung auflistet:
    - **✅ Ja, endgültig löschen** löscht genau diese Einträge (in einer Datenbank-Transaktion, inklusive ihrer Stichworte und Personen).
    - **🔙 Zurück zur Auswahl** kehrt mit der bisherigen Auswahl zurück.
    - **❌ Abbrechen** beendet den Löschmodus, ohne etwas zu löschen.
+4. Danach zeigt der Bot wieder dieselbe Seite (oder die letzte, falls es sie nicht mehr gibt).
 
 Sicherheitsdetails: Gelöscht wird anhand der intern gespeicherten Eintrags-IDs dieser einen Abfrage, nicht anhand des angezeigten Textes. Zwei Einträge mit gleicher Uhrzeit werden also nie versehentlich gemeinsam gelöscht. Ein „Ja“-Button aus einer älteren oder nicht mehr aktiven Abfrage löscht nichts, sondern meldet „⚠️ Diese Löschanfrage ist nicht mehr aktiv. Bitte öffne /liste erneut.“ Gelöscht werden immer nur eigene Einträge.
+
+Kommt ein Eintrag dazu oder wird einer gelöscht, während in einer älteren Nachricht gerade ausgewählt wird, verschieben sich die Nummern. Der Bot aktualisiert die Nachricht dann zuerst und meldet „⚠️ Die Liste hat sich inzwischen geändert und wurde aktualisiert. Bitte prüfe deine Auswahl.“ Was weiterhin auf der Seite steht, bleibt ausgewählt.
 
 ### Statistiken (`/statistik`)
 
@@ -359,7 +364,7 @@ Haben zwei Admins dieselbe Anfrage offen, gilt die erste Entscheidung; der zweit
 | ⛔ Abgelehnt | ✅ Doch freischalten, 🗑️ Alle Daten löschen |
 | 👑 Admin | keine (Admins werden nur über die `.env` verwaltet) |
 
-**Deaktivieren (Pausemodus):** Es werden **keine Daten gelöscht**. Der Nutzer kann mit `/liste`, `/statistik` und `/export` weiterhin auf seine Daten zugreifen, aber keine neuen Einträge speichern und auch keine löschen (`/liste` zeigt dann keinen Lösch-Button). `/orgasmus` und alle Eintrags-Buttons antworten mit „⏸️ Dein Profil ist pausiert.“; ein gerade laufender Eintrag wird verworfen. **▶️ Wieder aktivieren** hebt das auf. Der Nutzer wird jeweils per Nachricht informiert.
+**Deaktivieren (Pausemodus):** Es werden **keine Daten gelöscht**. Der Nutzer kann mit `/liste`, `/statistik` und `/export` weiterhin auf seine Daten zugreifen, aber keine neuen Einträge speichern und auch keine löschen (`/liste` zeigt dann nur die Buttons zum Blättern, keinen Lösch-Button). `/orgasmus` und alle Eintrags-Buttons antworten mit „⏸️ Dein Profil ist pausiert.“; ein gerade laufender Eintrag wird verworfen. **▶️ Wieder aktivieren** hebt das auf. Der Nutzer wird jeweils per Nachricht informiert.
 
 **Alle Daten löschen** braucht zwei Bestätigungen:
 
@@ -660,7 +665,8 @@ ORDER BY anzahl DESC;
 | `src/admin.rs` | Freischaltungsanfragen, Pausemodus und Adminbereich: Texte, Keyboards, Callback-Kennungen (`AdminAction`) und Handler. |
 | `src/config.rs` | Liest und prüft die Umgebungsvariablen (`Config::from_env`), parst `ALLOWED_USER_IDS` (Admins) und `KEYWORDS`, ermittelt die Commit-SHA. |
 | `src/handlers.rs` | Dialog-Zustände (`State`), Befehle, Text- und Button-Handler, Mehrfachauswahl-Logik, Schutz für Gruppen-Chats. |
-| `src/keyboards.rs` | Alle Inline-Keyboards und Callback-Kennungen. |
+| `src/list.rs` | `/liste`: Blättern, Auswahl, Sicherheitsabfrage und Löschen, mit Keyboards und Callback-Kennungen (`ListAction`). |
+| `src/keyboards.rs` | Inline-Keyboards und Callback-Kennungen der Eingabeschritte. |
 | `src/database.rs` | SQLite-Zugriff: Schema, Migrationen, Speichern, Löschen, Vorschläge, Statistiken. |
 | `src/models.rs` | Datentypen (`Entry`, `NewEntry`, `DraftEntry`, Statistik-Typen) und Grenzwerte. |
 | `src/telegram.rs` | Senden mit Wiederholung (`with_retry`), wenn Telegram wegen zu vieler Anfragen ablehnt. |
@@ -693,7 +699,7 @@ Jeder Zustand mit Keyboard merkt sich die ID der Nachricht, die das aktuelle Key
 2. **Dialog laden** für den privaten Chat.
 3. **Zugriff prüfen:** Admin laut `ALLOWED_USER_IDS`, sonst Status aus der Tabelle `users` (unbekannt, Anfrage offen, aktiv, pausiert, abgelehnt). Das gespeicherte Telegram-Profil bekannter Nutzer wird dabei aktualisiert. Kann die Datenbank nicht gelesen werden, wird das Update verworfen (kein Zugriff aus Versehen).
 4. **Ohne Lesezugriff** (unbekannt, offen, abgelehnt) gibt es nur den Freischaltungs-Ablauf.
-5. **Verarbeiten:** Admin-Buttons gehen in den Adminbereich, der die Admin-Rolle noch einmal prüft. Pausierte Nutzer erreichen Befehle (nur lesend), alle anderen Buttons und Dialog-Nachrichten werden abgewiesen. Sonst haben Befehle Vorrang, und der Dialog-Zustand entscheidet, welcher Handler eine Textnachricht bekommt; Buttons laufen über `handle_callback_query`.
+5. **Verarbeiten:** Admin-Buttons gehen in den Adminbereich, der die Admin-Rolle noch einmal prüft. Pausierte Nutzer erreichen Befehle (nur lesend) und die Buttons zum Blättern in `/liste`, alle anderen Buttons und Dialog-Nachrichten werden abgewiesen. Sonst haben Befehle Vorrang, und der Dialog-Zustand entscheidet, welcher Handler eine Textnachricht bekommt; Buttons laufen über `handle_callback_query`, die von `/liste` über `handle_list_callback`.
 6. Zusätzlich gibt es einen Zweig für `my_chat_member`-Updates (Bot wurde einer Gruppe hinzugefügt).
 
 **Telegram-Limit:** Lehnt Telegram eine Anfrage mit „429 Too Many Requests“ ab, wartet der Bot so lange wie verlangt und sendet sie erneut (bis zu 3-mal, zusammen höchstens 30 Sekunden). Andere Fehler werden nicht wiederholt, weil die Anfrage dann schon ausgeführt sein könnte. Antworten an Nutzer ohne Zugriff werden ebenfalls nicht wiederholt, damit Fremde den Bot nicht ausbremsen können.
@@ -738,14 +744,15 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **237 Tests** in sechs Dateien:
+Die Testsuite umfasst **262 Tests** in sieben Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
 | `tests/config_and_keyboards_tests.rs` | 27 | Konfiguration (`KEYWORDS`, `ALLOWED_USER_IDS`, Zeitzone, Commit-SHA) und Aufbau aller Keyboards |
-| `tests/database_tests.rs` | 61 | Speichern, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
+| `tests/database_tests.rs` | 62 | Speichern, Seiten der Liste, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
 | `tests/handler_tests.rs` | 66 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz, Hilfetext |
 | `tests/utils_tests.rs` | 36 | Datums-Parsing, Zusammenfassung, Liste (auch Kürzen auf die maximale Nachrichtenlänge), Statistik-Text, CSV |
+| `tests/list_tests.rs` | 24 | `/liste`: Blättern, Löschen auf jeder Seite, veraltete Listen, Doppeltipps, Rechte; vergleicht vor und nach jedem Schritt alle Datenbankzeilen, auch bei zufälliger Bedienung |
 | `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
 | `tests/bot_flow_tests.rs` | 27 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, Migration einer v1.4-Datenbank |
 
@@ -839,7 +846,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
-| **1.5.3** | 01.01.2027 | **Neue Hilfe:** `/hilfe` zeigt genau die Befehle, die der Nutzer verwenden kann, direkt zum Antippen, erklärt den ausführlichen Eintrag Schritt für Schritt und nennt Speicherort und Ansprechpartner. |
+| **1.5.3** | 01.01.2027 | **Neue Hilfe:** `/hilfe` zeigt genau die Befehle, die der Nutzer verwenden kann, direkt zum Antippen, erklärt den ausführlichen Eintrag Schritt für Schritt und nennt Speicherort und Ansprechpartner. **`/liste` mit Seiten:** alle Einträge zum Blättern mit durchlaufenden Nummern, Löschen auf jeder Seite; pausierte Nutzer können blättern. |
 | **1.5.2** | 17.12.2026 | **Telegram-Limits:** `/liste` antwortet auch bei vielen langen Angaben (sie werden gekürzt, bisher blieb die Antwort aus). Lehnt Telegram wegen zu vieler Anfragen ab, sendet der Bot nach der Wartezeit erneut. Ein Eintrag wird nicht mehr doppelt gespeichert, wenn die Bestätigung nicht ankam oder der Button zweimal gedrückt wurde. |
 | **1.5.1** | 17.12.2026 | **Nutzerliste im Adminbereich nach Anzahl der Einträge sortiert:** meiste zuerst, bei Gleichstand alphabetisch. |
 | **1.5.0** | 17.12.2026 | **Mehrere Nutzer und Adminbereich:** `ALLOWED_USER_IDS` sind jetzt Admins; neue Nutzer fragen ihre Freischaltung im Bot an (Annehmen/Ablehnen, abgelehnt = keine neue Anfrage). `/admin` mit Nutzerliste (nur Name, Username, Anzahl, letzter Eintrag), offenen Anfragen, Pausemodus (nur lesen, nichts wird gelöscht) und Löschen aller Daten eines Nutzers nach doppelter Bestätigung. Neue Tabelle `users`; bestehende Daten bleiben ihren Nutzern zugeordnet. End-to-End-Tests gegen eine simulierte Telegram-API. |

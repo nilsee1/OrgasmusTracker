@@ -16,14 +16,13 @@ use teloxide::prelude::*;
 use teloxide::types::{
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
 };
-use teloxide::{ApiError, RequestError};
 
 use crate::access::{Access, RequestOutcome, StatusChange, UserOverview, UserProfile, UserStatus};
 use crate::config::Config;
 use crate::database::Database;
 use crate::handlers::{
-    clear_previous_keyboard, commands_overview_text, HandlerResult, MyDialogue, State,
-    PAUSED_ALERT, PAUSED_NOTICE,
+    clear_previous_keyboard, commands_overview_text, edit_view, ignore_not_modified, HandlerResult,
+    MyDialogue, State, PAUSED_ALERT, PAUSED_NOTICE,
 };
 use crate::telegram::RetryExt;
 use crate::utils::format_timestamp_display;
@@ -490,32 +489,6 @@ pub fn confirmed_admin_delete_target(
 // =============================================================================
 // Sending helpers
 // =============================================================================
-
-/// Edit a message's text and keyboard. "Message is not modified" (the view
-/// was already shown) is not an error.
-async fn edit_view(
-    bot: &Bot,
-    chat_id: ChatId,
-    message_id: MessageId,
-    text: String,
-    keyboard: Option<InlineKeyboardMarkup>,
-) -> HandlerResult {
-    let mut request = bot
-        .edit_message_text(chat_id, message_id, text)
-        .parse_mode(ParseMode::Html);
-    if let Some(k) = keyboard {
-        request = request.reply_markup(k);
-    }
-    ignore_not_modified(request.with_retry().await)
-}
-
-/// "Message is not modified" means that the view was already shown.
-fn ignore_not_modified(result: Result<Message, RequestError>) -> HandlerResult {
-    match result {
-        Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
-}
 
 /// Send a message to a user's private chat; failures (e.g. the user blocked
 /// the bot) are only logged.

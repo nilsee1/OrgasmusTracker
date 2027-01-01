@@ -1,12 +1,22 @@
 use orgasmus_tracker::models::{
-    DraftEntry, Entry, KeywordStatItem, RankedStatItem, StatsSummary, TimeOfDayDistribution,
-    BEST_KEYWORD_MIN_COUNT, MAX_DESCRIPTION_LENGTH, MAX_LIST_TEXT_LENGTH, TOP_KEYWORDS_STATS_LIMIT,
+    DraftEntry, EntriesPage, Entry, KeywordStatItem, RankedStatItem, StatsSummary,
+    TimeOfDayDistribution, BEST_KEYWORD_MIN_COUNT, MAX_DESCRIPTION_LENGTH, MAX_LIST_TEXT_LENGTH,
+    TOP_KEYWORDS_STATS_LIMIT,
 };
 use orgasmus_tracker::utils::{
     escape_csv_field, format_detailed_summary, format_entries_list_text, format_quality_delta,
     format_statistics_text, format_timestamp_display, generate_csv_export, join_keywords,
     parse_german_datetime, truncate_text, visible_message_length,
 };
+
+/// The `/liste` text if `entries` are all entries of the user.
+fn list_text(entries: &[Entry]) -> String {
+    format_entries_list_text(&EntriesPage {
+        entries: entries.to_vec(),
+        page: 0,
+        total: entries.len(),
+    })
+}
 
 #[test]
 fn test_parse_german_datetime_valid() {
@@ -85,7 +95,7 @@ fn test_format_detailed_summary_alone() {
 
 #[test]
 fn test_format_entries_list_text_empty() {
-    let text = format_entries_list_text(&[]);
+    let text = list_text(&[]);
     assert!(text.contains("Bisher sind noch keine Einträge vorhanden"));
 }
 
@@ -106,7 +116,7 @@ fn test_format_entries_list_text_truncation() {
         created_at: "2026-10-19T18:30:00Z".to_string(),
     };
 
-    let text = format_entries_list_text(&[entry]);
+    let text = list_text(&[entry]);
     let expected_truncated = format!("{}…", "X".repeat(MAX_DESCRIPTION_LENGTH));
     assert!(text.contains(&expected_truncated));
     assert!(!text.contains(&long_desc));
@@ -158,7 +168,7 @@ fn test_format_entries_list_text_fits_into_one_message() {
     let emojis = vec![filled_entry("😀", 1018, 100, 328, 300); 10];
 
     for entries in [notes, everything, escaped, emojis] {
-        let text = format_entries_list_text(&entries);
+        let text = list_text(&entries);
         let length = visible_message_length(&text);
         assert!(length <= MAX_LIST_TEXT_LENGTH, "{length}");
         // The available space is used
@@ -177,7 +187,7 @@ fn test_format_entries_list_text_fits_into_one_message() {
 fn test_format_entries_list_text_shortens_only_long_fields() {
     let mut entries = vec![filled_entry("n", 0, 0, 0, MAX_DESCRIPTION_LENGTH); 10];
     entries[3] = filled_entry("k", 20, 20, 20, 50);
-    let text = format_entries_list_text(&entries);
+    let text = list_text(&entries);
 
     assert!(text.contains("Lange Angaben sind gekürzt"));
     assert!(!text.contains(&"n".repeat(MAX_DESCRIPTION_LENGTH)));
@@ -185,7 +195,7 @@ fn test_format_entries_list_text_shortens_only_long_fields() {
     assert!(text.contains(&format!("📍 Ort: {}\n", "k".repeat(20))));
 
     // Nothing is shortened and no hint is shown as long as the list fits
-    let short = format_entries_list_text(&entries[..5]);
+    let short = list_text(&entries[..5]);
     assert!(short.contains(&"n".repeat(MAX_DESCRIPTION_LENGTH)));
     assert!(!short.contains('…'));
     assert!(!short.contains("gekürzt"));
@@ -207,7 +217,7 @@ fn test_format_entries_list_text_escaping() {
         created_at: "2026-10-19T18:30:00Z".to_string(),
     };
 
-    let text = format_entries_list_text(&[entry]);
+    let text = list_text(&[entry]);
     assert!(!text.contains("<script>"));
     assert!(text.contains("&lt;script&gt;bad()&lt;/script&gt;"));
     assert!(!text.contains("<b>Home</b>"));
@@ -521,26 +531,26 @@ fn test_format_detailed_summary_keywords_html_escaping() {
 
 #[test]
 fn test_format_entries_list_text_with_keywords() {
-    let text = format_entries_list_text(&[detailed_entry(Some("Entspannt, Intensiv"))]);
+    let text = list_text(&[detailed_entry(Some("Entspannt, Intensiv"))]);
     assert!(text.contains("   ⭐ Qualität: 9/10\n   🏷️ Stichworte: Entspannt, Intensiv\n"));
 }
 
 #[test]
 fn test_format_entries_list_text_without_keywords() {
-    let text = format_entries_list_text(&[detailed_entry(None)]);
+    let text = list_text(&[detailed_entry(None)]);
     assert!(text.contains("   ⭐ Qualität: 9/10"));
     assert!(!text.contains("Stichworte"));
 
     // Simple entries never show a keywords line
     let mut simple = detailed_entry(Some("Entspannt"));
     simple.r#type = "simple".to_string();
-    let simple_text = format_entries_list_text(&[simple]);
+    let simple_text = list_text(&[simple]);
     assert!(!simple_text.contains("Stichworte"));
 }
 
 #[test]
 fn test_format_entries_list_text_keywords_html_escaping() {
-    let text = format_entries_list_text(&[detailed_entry(Some("<b>&, Ruhig"))]);
+    let text = list_text(&[detailed_entry(Some("<b>&, Ruhig"))]);
     assert!(text.contains("   🏷️ Stichworte: &lt;b&gt;&amp;, Ruhig"));
     assert!(!text.contains("<b>&"));
 }

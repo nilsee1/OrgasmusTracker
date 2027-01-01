@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::models::{
-    DraftEntry, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH,
+    DraftEntry, EntriesPage, Entry, StatsSummary, KEYWORD_SEPARATOR, MAX_DESCRIPTION_LENGTH,
     MAX_LIST_TEXT_LENGTH, PARTNER_SEPARATOR,
 };
 use chrono::NaiveDateTime;
@@ -188,25 +188,26 @@ pub fn visible_message_length(html: &str) -> usize {
         .count()
 }
 
-/// Format the list of entries into HTML for the /liste command.
+/// Format a page of entries into HTML for the /liste command, with continuous
+/// numbers over all pages.
 ///
 /// If the list would be longer than `MAX_LIST_TEXT_LENGTH`, the longest
 /// partner names, locations, keywords and notes are shortened just enough to
-/// fit, and a hint is added. This always succeeds for the 10 entries of
-/// /liste.
-pub fn format_entries_list_text(entries: &[Entry]) -> String {
-    if entries.is_empty() {
+/// fit, and a hint is added. This always succeeds for the entries of one page.
+pub fn format_entries_list_text(page: &EntriesPage) -> String {
+    if page.entries.is_empty() {
         return "ℹ️ <b>Bisher sind noch keine Einträge vorhanden.</b>\n\nNutze /orgasmus, um deinen ersten Eintrag zu erstellen.".to_string();
     }
 
-    let full = render_entries_list(entries, None);
+    let full = render_entries_list(page, None);
     if visible_message_length(&full) <= MAX_LIST_TEXT_LENGTH {
         return full;
     }
 
     // Find the largest field length that fits: `fits` does, `too_long` does not
     let mut fits = 0;
-    let mut too_long = entries
+    let mut too_long = page
+        .entries
         .iter()
         .flat_map(|e| [&e.partner_name, &e.location, &e.keywords, &e.description])
         .flatten()
@@ -215,25 +216,28 @@ pub fn format_entries_list_text(entries: &[Entry]) -> String {
         .unwrap_or(0);
     while too_long - fits > 1 {
         let middle = fits + (too_long - fits) / 2;
-        let text = render_entries_list(entries, Some(middle));
+        let text = render_entries_list(page, Some(middle));
         if visible_message_length(&text) <= MAX_LIST_TEXT_LENGTH {
             fits = middle;
         } else {
             too_long = middle;
         }
     }
-    render_entries_list(entries, Some(fits))
+    render_entries_list(page, Some(fits))
 }
 
-/// Render the list for `format_entries_list_text`. With `max_field_length`,
+/// Render the page for `format_entries_list_text`. With `max_field_length`,
 /// longer partner names, locations, keywords and notes are cut to that many
 /// characters and a hint is added at the end.
-fn render_entries_list(entries: &[Entry], max_field_length: Option<usize>) -> String {
+fn render_entries_list(page: &EntriesPage, max_field_length: Option<usize>) -> String {
     let max_length = max_field_length.unwrap_or(usize::MAX);
-    let count = entries.len();
-    let mut blocks = vec![format!("📊 <b>Deine letzten {} Einträge:</b>\n", count)];
+    let mut title = format!("📊 <b>Deine Einträge</b> ({} gesamt)", page.total);
+    if page.page_count() > 1 {
+        title.push_str(&format!(" – Seite {}/{}", page.page + 1, page.page_count()));
+    }
+    let mut blocks = vec![title];
 
-    for (idx, entry) in entries.iter().enumerate() {
+    for (idx, entry) in page.entries.iter().enumerate() {
         let ts_formatted = format_timestamp_display(&entry.timestamp);
         let entry_type = if entry.r#type == "detailed" {
             "Ausführlich"
@@ -243,7 +247,7 @@ fn render_entries_list(entries: &[Entry], max_field_length: Option<usize>) -> St
 
         let mut block_lines = vec![format!(
             "<b>{}.</b> 📅 <b>{}</b> (<i>{}</i>)",
-            idx + 1,
+            page.number(idx),
             html_escape::encode_text(&ts_formatted),
             entry_type
         )];

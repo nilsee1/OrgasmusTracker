@@ -8,8 +8,9 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use crate::models::{
-    Entry, KeywordStatItem, NewEntry, RankedStatItem, StatsSummary, TimeOfDayDistribution,
-    BEST_KEYWORD_MIN_COUNT, KEYWORD_SEPARATOR, PARTNER_SEPARATOR, TOP_KEYWORDS_STATS_LIMIT,
+    EntriesPage, Entry, KeywordStatItem, NewEntry, RankedStatItem, StatsSummary,
+    TimeOfDayDistribution, BEST_KEYWORD_MIN_COUNT, ENTRIES_PAGE_SIZE, KEYWORD_SEPARATOR,
+    PARTNER_SEPARATOR, TOP_KEYWORDS_STATS_LIMIT,
 };
 
 /// Round to one decimal place, as shown in the statistics.
@@ -419,23 +420,45 @@ impl Database {
         Ok(entry_id)
     }
 
-    /// Retrieve the most recent entries for a specific user.
-    pub async fn get_last_entries(&self, user_id: i64, limit: i64) -> Result<Vec<Entry>, DbError> {
-        let entries = sqlx::query_as::<_, Entry>(
+    /// Retrieve a page (from 0) of the entries of `user_id` for `/liste`,
+    /// newest first. A page after the last one yields the last page.
+    ///
+    /// Both queries run in one transaction, so that the number of entries and
+    /// the entries always match.
+    pub async fn get_entries_page(
+        &self,
+        user_id: i64,
+        page: usize,
+    ) -> Result<EntriesPage, DbError> {
+        let mut tx = self.pool.begin().await?;
+
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM entries WHERE user_id = ?;")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let mut result = EntriesPage {
+            total: total as usize,
+            ..Default::default()
+        };
+        result.page = page.min(result.page_count() - 1);
+
+        result.entries = sqlx::query_as::<_, Entry>(
             r#"
             SELECT id, user_id, type, timestamp, company, partner_name, location, quality, keywords, description, created_at
             FROM entries
             WHERE user_id = ?
             ORDER BY timestamp DESC, id DESC
-            LIMIT ?;
+            LIMIT ? OFFSET ?;
             "#,
         )
         .bind(user_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
+        .bind(ENTRIES_PAGE_SIZE as i64)
+        .bind((result.page * ENTRIES_PAGE_SIZE) as i64)
+        .fetch_all(&mut *tx)
         .await?;
 
-        Ok(entries)
+        tx.commit().await?;
+        Ok(result)
     }
 
     /// Fetch a single entry by its ID and user ID.
