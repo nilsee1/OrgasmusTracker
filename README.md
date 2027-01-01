@@ -4,7 +4,7 @@ Ein privater Telegram-Bot in **Rust** zur Erfassung und Auswertung persönlicher
 
 Technische Basis: **teloxide 0.17** (Telegram-Framework mit Dialog-Zustandsmaschine), **Tokio** (asynchrone Laufzeit), **SQLx** (SQLite mit WAL-Modus und Foreign Keys), **Docker** (Multi-Stage-Build, Non-Root-Container) und eine **GitHub-Actions**-Pipeline, die Tests ausführt und das Image in der **GitHub Container Registry** (`ghcr.io`) veröffentlicht.
 
-Aktuelle Version: **1.5.2** (siehe [Versionshistorie](#-versionshistorie)).
+Aktuelle Version: **1.5.3** (siehe [Versionshistorie](#-versionshistorie)).
 
 ---
 
@@ -839,6 +839,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
+| **1.5.3** | 01.01.2027 | **Neue Hilfe:** `/hilfe` zeigt genau die Befehle, die der Nutzer verwenden kann, direkt zum Antippen, erklärt den ausführlichen Eintrag Schritt für Schritt und nennt Speicherort und Ansprechpartner. |
 | **1.5.2** | 17.12.2026 | **Telegram-Limits:** `/liste` antwortet auch bei vielen langen Angaben (sie werden gekürzt, bisher blieb die Antwort aus). Lehnt Telegram wegen zu vieler Anfragen ab, sendet der Bot nach der Wartezeit erneut. Ein Eintrag wird nicht mehr doppelt gespeichert, wenn die Bestätigung nicht ankam oder der Button zweimal gedrückt wurde. |
 | **1.5.1** | 17.12.2026 | **Nutzerliste im Adminbereich nach Anzahl der Einträge sortiert:** meiste zuerst, bei Gleichstand alphabetisch. |
 | **1.5.0** | 17.12.2026 | **Mehrere Nutzer und Adminbereich:** `ALLOWED_USER_IDS` sind jetzt Admins; neue Nutzer fragen ihre Freischaltung im Bot an (Annehmen/Ablehnen, abgelehnt = keine neue Anfrage). `/admin` mit Nutzerliste (nur Name, Username, Anzahl, letzter Eintrag), offenen Anfragen, Pausemodus (nur lesen, nichts wird gelöscht) und Löschen aller Daten eines Nutzers nach doppelter Bestätigung. Neue Tabelle `users`; bestehende Daten bleiben ihren Nutzern zugeordnet. End-to-End-Tests gegen eine simulierte Telegram-API. |
