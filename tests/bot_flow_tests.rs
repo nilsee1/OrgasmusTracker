@@ -1098,3 +1098,31 @@ async fn detailed_entry_is_saved_only_once_if_the_confirmation_fails() {
     h.press_raw(&user, 1, ACTION_FINISH).await;
     assert_eq!(h.entry_count(user.id).await, 2);
 }
+
+#[tokio::test]
+async fn help_matches_the_rights_of_the_user() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    let (admin, user) = (admin(), alice());
+    request_and_approve(&h, &admin, &user).await;
+
+    let mark = h.mark();
+    h.send_text(&admin, "/hilfe").await;
+    h.send_text(&user, "/help").await;
+    let admin_help = h.texts_since(mark, admin.id);
+    let user_help = h.texts_since(mark, user.id);
+    assert_eq!((admin_help.len(), user_help.len()), (1, 1));
+    assert!(admin_help[0].contains("/admin"));
+    assert!(!user_help[0].contains("/admin"));
+    assert!(user_help[0].contains("/orgasmus"));
+    // The harness configures keywords, so their step is described
+    assert!(user_help[0].contains("🏷️ Stichworte"));
+
+    h.db.change_user_status(user.id, &[UserStatus::Approved], UserStatus::Paused)
+        .await
+        .unwrap();
+    let mark = h.mark();
+    h.send_text(&user, "/hilfe").await;
+    let paused_help = h.texts_since(mark, user.id);
+    assert!(paused_help[0].contains("Dein Profil ist pausiert"));
+    assert!(!paused_help[0].contains("/orgasmus"));
+}

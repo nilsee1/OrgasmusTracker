@@ -801,6 +801,141 @@ pub fn commands_overview_text(is_admin: bool) -> String {
     text
 }
 
+/// Telegram account that runs the bot and its database, named in `/hilfe`.
+pub const SUPPORT_CONTACT: &str = "@nilsee";
+
+/// Help text for `/hilfe`: every command `access` can use, the steps of a
+/// detailed entry, where the data is stored and whom to ask for help.
+///
+/// Commands and `SUPPORT_CONTACT` are never put in `<code>`: Telegram only
+/// makes them tappable in normal text. Paused users cannot save entries, so
+/// `/orgasmus` and the steps are replaced by `PAUSED_NOTICE`. The keyword step
+/// is only described if it exists (`has_keywords`).
+pub fn help_text(access: Access, has_keywords: bool) -> String {
+    let can_write = access.can_write();
+    let mut sections = vec![
+        "ℹ️ <b>Orgasmus-Tracker – Hilfe</b>".to_string(),
+        "📋 <b>Deine Befehle</b>\n<i>Tippe einen Befehl an, um ihn direkt zu senden.</i>"
+            .to_string(),
+    ];
+
+    if can_write {
+        sections.push(
+            "➕ /orgasmus\n\
+            Neuen Orgasmus eintragen:\n\
+            • <b>⚡ Einfach</b> speichert sofort mit aktuellem Datum und Uhrzeit.\n\
+            • <b>📝 Ausführlich</b> fragt dich Schritt für Schritt nach Details (siehe unten)."
+                .to_string(),
+        );
+    }
+    sections.push(format!(
+        "📖 /liste\nZeigt deine letzten 10 Einträge.{}",
+        if can_write {
+            " Dort kannst du Einträge auch löschen."
+        } else {
+            ""
+        }
+    ));
+    sections.push(
+        "📊 /statistik\n\
+        Zeigt deine Auswertung: Anzahl, Serien und Pausen, Qualität, Zeit-Muster sowie \
+        deine Top-Orte, -Personen und -Stichworte."
+            .to_string(),
+    );
+    sections.push(
+        "📄 /export\nSchickt dir alle deine Einträge als CSV-Datei, z.B. für Excel.".to_string(),
+    );
+    sections.push(
+        "❌ /abbrechen\nBricht die laufende Eingabe ab, ohne etwas zu speichern.".to_string(),
+    );
+    sections.push("👋 /start\nZeigt die Begrüßung mit einer kurzen Übersicht.".to_string());
+    sections.push("ℹ️ /hilfe\nZeigt diese Hilfe.".to_string());
+    if access.is_admin() {
+        sections.push(
+            "🛠️ /admin\nÖffnet den Adminbereich: Nutzer, Anfragen, Pausieren, Löschen.".to_string(),
+        );
+    }
+    sections.push(
+        "<i>Geht auch:</i> /letzte und /list für die Liste, /stats für die Statistik, \
+        /help für die Hilfe, /cancel zum Abbrechen."
+            .to_string(),
+    );
+
+    if can_write {
+        sections.push(detailed_steps_help_text(has_keywords));
+    } else {
+        sections.push(PAUSED_NOTICE.to_string());
+    }
+
+    sections.push(format!(
+        "🔒 <i>Deine Daten werden in einer SQLite-Datenbank bei {0} gespeichert. \
+        Für weitere Hilfe schreib {0}.</i>",
+        SUPPORT_CONTACT
+    ));
+    sections.join("\n\n")
+}
+
+/// The part of `help_text` that explains the steps of a detailed entry.
+fn detailed_steps_help_text(has_keywords: bool) -> String {
+    let mut steps = vec![
+        (
+            "📅 Datum &amp; Uhrzeit",
+            "Tippe auf „Jetzt“ oder schick den Zeitpunkt als <code>TT.MM.JJJJ HH:MM</code>."
+                .to_string(),
+        ),
+        (
+            "👥 Begleitung",
+            "Warst du alleine oder mit anderen? Du kannst mehrere Personen auswählen und neue \
+            Namen als Nachricht schicken (mehrere mit Komma getrennt)."
+                .to_string(),
+        ),
+        (
+            "📍 Ort",
+            "Wähle einen deiner bisherigen Orte oder schick einen neuen als Nachricht.".to_string(),
+        ),
+        (
+            "⭐ Qualität",
+            "Bewerte von 1 bis 10 (10 = das Beste).".to_string(),
+        ),
+    ];
+    if has_keywords {
+        steps.push((
+            "🏷️ Stichworte",
+            "Wähle beliebig viele aus oder schick eigene als Nachricht (mehrere mit Komma \
+            getrennt)."
+                .to_string(),
+        ));
+    }
+    steps.push((
+        "📝 Beschreibung",
+        format!(
+            "Schick eine Notiz mit bis zu {} Zeichen. Danach ist der Eintrag gespeichert.",
+            MAX_DESCRIPTION_LENGTH
+        ),
+    ));
+
+    let steps = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, (title, text))| format!("<b>{}. {}</b>\n{}", idx + 1, title, text))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (selections, suggested) = if has_keywords {
+        ("Personen und Stichworte", "Neue Namen, Orte und Stichworte")
+    } else {
+        ("Personen", "Neue Namen und Orte")
+    };
+
+    format!(
+        "📝 <b>So läuft ein ausführlicher Eintrag ab</b>\n\
+        <blockquote>{steps}</blockquote>\n\
+        • {selections} bestätigst du mit <b>➡️ Weiter</b>.\n\
+        • {suggested} schlägt dir der Bot bei späteren Einträgen wieder vor.\n\
+        • <b>✅ Fertigstellen</b> speichert in jedem Schritt sofort, was du bis dahin angegeben hast.\n\
+        • <b>❌ Abbruch</b> verwirft den Eintrag."
+    )
+}
+
 /// Notice for paused users who try to save or delete something.
 pub const PAUSED_NOTICE: &str = "⏸️ <b>Dein Profil ist pausiert.</b>\n\n\
     Du kannst deine Daten weiterhin mit /liste, /statistik und /export ansehen, \
@@ -852,25 +987,7 @@ pub async fn handle_command(
                 .await?;
         }
         Command::Hilfe | Command::Help => {
-            let text = "ℹ️ <b>Orgasmus-Tracker Hilfe</b>\n\n\
-                <b>Befehle:</b>\n\
-                • <code>/orgasmus</code>: Startet die geführte Eingabe.\n\
-                  - <b>Einfach:</b> Speichert sofort mit aktuellem Datum &amp; Uhrzeit.\n\
-                  - <b>Ausführlich:</b> Schrittweise Erfassung von Zeit, Begleitung, Qualität (1-10), Stichworten und Notizen.\n\
-                  - <b>Begleitung:</b> Bei <b>👥 Mit anderer Person</b> wählst du beliebig viele Personen per Button aus (☑️/⬜), \
-                  z.B. für einen Dreier, und tippst dann auf <b>➡️ Weiter</b>. Neue Namen schickst du als Nachricht (mehrere mit Komma getrennt): \
-                  Sie werden sofort ausgewählt und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst).\n\
-                  - <b>Stichworte:</b> Nach der Qualität wählst du beliebig viele Stichworte per Button aus (☑️/⬜) und tippst dann auf <b>➡️ Weiter</b>. \
-                  Eigene Stichworte schickst du einfach als Nachricht (mehrere mit Komma getrennt): Sie werden sofort ausgewählt \
-                  und bei deinen nächsten Einträgen wieder angeboten (bis zu 10, die häufigsten zuerst). Der Schritt erscheint nur, wenn Stichworte konfiguriert sind.\n\
-                  - In jedem Schritt kannst du mit <b>✅ Fertigstellen</b> vorzeitig speichern oder mit <b>❌ Abbruch</b> abbrechen.\n\n\
-                • <code>/liste</code> (oder <code>/letzte</code>): Zeigt die letzten 10 protokollierten Einträge an.\n\
-                • <code>/statistik</code> (oder <code>/stats</code>): Zeigt aggregierte Kennzahlen und Statistiken an, \
-                  darunter die <b>Top Stichworte</b> mit Häufigkeit, Anteil an allen Einträgen mit Stichworten, \
-                  Ø Qualität samt Abweichung vom Gesamtschnitt sowie das Stichwort mit der besten Qualität (ab 3 Einträgen).\n\
-                • <code>/export</code>: Sendet alle deine Daten als CSV-Datei direkt in diesen Chat.\n\
-                • <code>/abbrechen</code>: Bricht den aktuellen Dialog ab.\n\n\
-                🔒 <i>Alle Daten werden lokal in deiner sicheren SQLite-Datenbank gespeichert.</i>";
+            let text = help_text(access, !config.keywords.is_empty());
             bot.send_message(msg.chat.id, text)
                 .parse_mode(ParseMode::Html)
                 .with_retry()

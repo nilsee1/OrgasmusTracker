@@ -74,7 +74,7 @@ Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert
 | `/liste` | `/letzte`, `/list` | Zeigt die letzten 10 Einträge, mit Löschfunktion. |
 | `/statistik` | `/stats` | Zeigt persönliche Statistiken. |
 | `/export` | – | Schickt alle eigenen Einträge als CSV-Datei. |
-| `/hilfe` | `/help` | Zeigt die Hilfe mit allen Befehlen und Schritten. |
+| `/hilfe` | `/help` | Zeigt alle für dich verfügbaren Befehle zum Antippen, die Schritte des ausführlichen Eintrags und den Ansprechpartner (`SUPPORT_CONTACT` in `src/handlers.rs`). |
 | `/abbrechen` | `/cancel` | Bricht den laufenden Dialog ab („❌ Vorgang abgebrochen.“). |
 | `/admin` | – | Nur für Admins: öffnet den [Adminbereich](#adminbereich-admin). Erscheint nur im Telegram-Menü der Admins. |
 
@@ -738,16 +738,16 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **232 Tests** in sechs Dateien:
+Die Testsuite umfasst **237 Tests** in sechs Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
 | `tests/config_and_keyboards_tests.rs` | 27 | Konfiguration (`KEYWORDS`, `ALLOWED_USER_IDS`, Zeitzone, Commit-SHA) und Aufbau aller Keyboards |
 | `tests/database_tests.rs` | 61 | Speichern, Löschen, Migrationen und Nachträge, Vorschläge, Statistiken, Trennung der Nutzer |
-| `tests/handler_tests.rs` | 62 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz |
+| `tests/handler_tests.rs` | 66 | Dialog-Zustände, Mehrfachauswahl, Fertigstellen, Löschabfrage, Gruppen-Schutz, Hilfetext |
 | `tests/utils_tests.rs` | 36 | Datums-Parsing, Zusammenfassung, Liste (auch Kürzen auf die maximale Nachrichtenlänge), Statistik-Text, CSV |
 | `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
-| `tests/bot_flow_tests.rs` | 26 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, Migration einer v1.4-Datenbank |
+| `tests/bot_flow_tests.rs` | 27 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, Migration einer v1.4-Datenbank |
 
 Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht. Die End-to-End-Tests (`tests/common/mod.rs`) starten einen lokalen HTTP-Mock-Server (`wiremock`) als Bot-API, schicken Nachrichten und Button-Klicks als verschiedene Nutzer und prüfen, was der Bot an wen geschickt hat. Buttons werden dabei wie in Telegram nur gedrückt, wenn der Bot sie gerade anzeigt; für Angriffsszenarien gibt es zusätzlich gefälschte Callback-Daten.
 
