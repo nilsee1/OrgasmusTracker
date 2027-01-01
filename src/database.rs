@@ -1,7 +1,7 @@
 //! SQLite database persistence layer for orgasm tracking entries.
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
-use sqlx::{Error as SqlxError, Row, SqlitePool};
+use sqlx::{ConnectOptions, Connection, Error as SqlxError, Row, SqlitePool};
 use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
@@ -97,9 +97,29 @@ impl Database {
     }
 
     /// Close all connections. SQLite then merges the write-ahead log into the
-    /// database file, so a backup of the stopped bot is a single file.
+    /// database file, so a backup of the stopped bot is a single file (unless
+    /// another program is using the database at that moment).
     pub async fn close(&self) {
+        // One call can miss a connection that is just being returned to the
+        // pool (sqlx 0.8).
         self.pool.close().await;
+        while self.pool.size() > 0 {
+            self.pool.close().await;
+        }
+        // Only the last connection cleans up, but if two are closed at the
+        // same time, neither of them may be the last one for SQLite.
+        if let Err(e) = self.open_and_close_once().await {
+            log::warn!("Konnte die Datenbank nicht aufräumen: {}", e);
+        }
+    }
+
+    async fn open_and_close_once(&self) -> Result<(), SqlxError> {
+        let mut connection = self.pool.connect_options().connect().await?;
+        // SQLite opens the write-ahead log with the first query
+        sqlx::query("SELECT COUNT(*) FROM sqlite_master")
+            .execute(&mut connection)
+            .await?;
+        connection.close().await
     }
 
     /// Construct Database from an existing pool (useful for in-memory testing).
