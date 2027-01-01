@@ -5,9 +5,11 @@ mod common;
 
 use common::{ApiFailure, Harness, TgUser};
 use orgasmus_tracker::access::UserStatus;
-use orgasmus_tracker::admin::{AdminAction, ACCESS_REQUEST};
+use orgasmus_tracker::admin::{AdminAction, Delivery, ACCESS_REQUEST};
 use orgasmus_tracker::keyboards::{ACTION_FINISH, TYPE_SIMPLE};
 use orgasmus_tracker::models::NewEntry;
+use teloxide::prelude::*;
+use teloxide::RequestError;
 
 const ADMIN_ID: i64 = 1001;
 const ADMIN2_ID: i64 = 1002;
@@ -1125,4 +1127,176 @@ async fn help_matches_the_rights_of_the_user() {
     let paused_help = h.texts_since(mark, user.id);
     assert!(paused_help[0].contains("Dein Profil ist pausiert"));
     assert!(!paused_help[0].contains("/orgasmus"));
+}
+
+// =============================================================================
+// Messages to users that do not arrive
+// =============================================================================
+
+/// Text of the newest message or edit in the admin's chat.
+fn latest_admin_text(h: &Harness, mark: usize) -> String {
+    h.texts_since(mark, ADMIN_ID).pop().expect("no text")
+}
+
+/// Every admin action that sends a message to the user, with the buttons to
+/// press and the status before and after it (`None` = data deleted).
+const NOTIFYING_ACTIONS: [(&[&str], UserStatus, Option<UserStatus>, &str); 6] = [
+    (
+        &["Annehmen"],
+        UserStatus::Pending,
+        Some(UserStatus::Approved),
+        "✅ <b>Freigeschaltet.</b>",
+    ),
+    (
+        &["Ablehnen"],
+        UserStatus::Pending,
+        Some(UserStatus::Rejected),
+        "❌ <b>Abgelehnt.</b>",
+    ),
+    (
+        &["Doch freischalten"],
+        UserStatus::Rejected,
+        Some(UserStatus::Approved),
+        "✅ <b>Freigeschaltet.</b>",
+    ),
+    (
+        &["Deaktivieren"],
+        UserStatus::Approved,
+        Some(UserStatus::Paused),
+        "⏸️ <b>Pausiert.</b>",
+    ),
+    (
+        &["Wieder aktivieren"],
+        UserStatus::Paused,
+        Some(UserStatus::Approved),
+        "▶️ <b>Wieder aktiviert.</b>",
+    ),
+    (
+        &[
+            "Alle Daten löschen",
+            "Ja, weiter zu Schritt 2",
+            "Ja, endgültig alles löschen",
+        ],
+        UserStatus::Approved,
+        None,
+        "🗑️ <b>Gelöscht.</b>",
+    ),
+];
+
+#[tokio::test]
+async fn admin_sees_whether_the_message_reached_the_user() {
+    let failures = [
+        (None, "📨 Der Nutzer wurde benachrichtigt."),
+        (
+            Some(ApiFailure::Blocked),
+            "⚠️ Nachricht nicht zugestellt: Der Nutzer hat den Bot blockiert.",
+        ),
+        (
+            Some(ApiFailure::AccountDeleted),
+            "⚠️ Nachricht nicht zugestellt: Das Telegram-Konto des Nutzers gibt es nicht mehr.",
+        ),
+        (
+            Some(ApiFailure::BadRequest),
+            "⚠️ Nachricht nicht zugestellt. Der Grund steht im Log.",
+        ),
+        (
+            // Longer than the bot is willing to wait
+            Some(ApiFailure::TooManyRequests { retry_after: 60 }),
+            "⚠️ Nachricht nicht zugestellt. Der Grund steht im Log.",
+        ),
+        (
+            Some(ApiFailure::Unreadable),
+            "⚠️ Nachricht vielleicht nicht zugestellt: Die Verbindung zu Telegram war gestört.",
+        ),
+    ];
+    for (buttons, before, after, notice) in NOTIFYING_ACTIONS {
+        for (failure, delivery) in failures {
+            let case = format!("{buttons:?}, {failure:?}");
+            let h = Harness::new(&[ADMIN_ID]).await;
+            h.send_text(&alice(), "/start").await;
+            h.press(&alice(), "Freischaltung anfragen").await;
+            if before != UserStatus::Pending {
+                let all = [
+                    UserStatus::Pending,
+                    UserStatus::Approved,
+                    UserStatus::Paused,
+                ];
+                h.db.change_user_status(alice().id, &all, before)
+                    .await
+                    .unwrap();
+            }
+            h.db.add_entry(NewEntry {
+                user_id: alice().id,
+                entry_type: "simple",
+                timestamp: "2026-12-01 21:15",
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            let (message_id, _) = h.find_button(ADMIN_ID, "Annehmen").unwrap();
+            h.press_raw(
+                &admin(),
+                message_id,
+                &AdminAction::User(alice().id).to_data(),
+            )
+            .await;
+
+            let (last, first) = buttons.split_last().unwrap();
+            for button in first {
+                h.press(&admin(), button).await;
+            }
+            let mark = h.mark();
+            if let Some(failure) = failure {
+                h.fail_next("sendMessage", 1, failure);
+            }
+            h.press(&admin(), last).await;
+
+            let text = latest_admin_text(&h, mark);
+            assert!(text.contains(notice), "{case}: {text}");
+            assert!(text.contains(delivery), "{case}: {text}");
+            assert_eq!(text.matches("📨 Der Nutzer wurde").count(), {
+                usize::from(failure.is_none())
+            });
+            // The action itself never depends on the message
+            assert_eq!(h.status_of(alice().id).await, after, "{case}");
+            let entries = h.entry_count(alice().id).await;
+            assert_eq!(entries, usize::from(after.is_some()), "{case}");
+            // One attempt, so the message can never arrive twice
+            let messages = h.texts_since(mark, alice().id).len();
+            assert_eq!(messages, usize::from(failure.is_none()), "{case}");
+            assert_eq!(h.refused_calls().len(), usize::from(failure.is_some()));
+            // The admin can go on from the same message
+            assert!(h.find_button(ADMIN_ID, "🔙").is_some(), "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_message_delayed_by_the_flood_control_counts_as_delivered() {
+    let h = Harness::new(&[ADMIN_ID]).await;
+    h.send_text(&alice(), "/start").await;
+    h.press(&alice(), "Freischaltung anfragen").await;
+    h.fail_next(
+        "sendMessage",
+        1,
+        ApiFailure::TooManyRequests { retry_after: 1 },
+    );
+    let mark = h.mark();
+    h.press(&admin(), "Annehmen").await;
+    let text = latest_admin_text(&h, mark);
+    assert!(
+        text.contains("📨 Der Nutzer wurde benachrichtigt."),
+        "{text}"
+    );
+    assert!(h.sent_since_contains(mark, alice().id, "Du wurdest freigeschaltet"));
+}
+
+#[tokio::test]
+async fn a_lost_connection_does_not_claim_that_the_message_is_lost() {
+    // Nothing listens on this port
+    let url = url::Url::parse("http://127.0.0.1:1").unwrap();
+    let bot = Bot::new("123456:TEST").set_api_url(url);
+    let error = bot.get_me().await.unwrap_err();
+    assert!(matches!(error, RequestError::Network(_)), "{error:?}");
+    assert_eq!(Delivery::from_error(&error), Delivery::Unknown);
 }
