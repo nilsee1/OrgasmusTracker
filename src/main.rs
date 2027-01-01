@@ -1,16 +1,15 @@
 //! Main entrypoint for the Orgasmus-Tracker Bot.
 
 use std::sync::Arc;
-use teloxide::dispatching::dialogue::InMemStorage;
-use teloxide::prelude::*;
+use teloxide::Bot;
 
-use orgasmus_tracker::bot::{register_commands, schema};
 use orgasmus_tracker::config::{get_commit_sha, Config};
 use orgasmus_tracker::database::Database;
-use orgasmus_tracker::handlers::State;
+use orgasmus_tracker::runtime::{run, stop_signal};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let stop = stop_signal()?;
     let _ = dotenvy::dotenv();
     env_logger::init_from_env(env_logger::Env::default().default_filter_or("info"));
 
@@ -33,14 +32,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.sync_admins(&config.admin_user_ids).await?;
 
     let bot = Bot::new(&config.bot_token);
-    register_commands(&bot, &config).await;
-
-    Dispatcher::builder(bot, schema())
-        .dependencies(dptree::deps![InMemStorage::<State>::new(), config, db])
-        .enable_ctrlc_handler()
-        .build()
-        .dispatch()
-        .await;
-
+    let result = run(bot, config, Arc::clone(&db), stop).await;
+    db.close().await;
+    result?;
+    log::info!("OrgasmusTracker wurde beendet.");
     Ok(())
 }

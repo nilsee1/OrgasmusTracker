@@ -28,6 +28,35 @@ async fn test_init_db() {
 }
 
 #[tokio::test]
+async fn test_close_leaves_a_single_complete_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracker.db");
+    let db = Database::connect(path.to_str().unwrap()).await.unwrap();
+    for day in 1..=20 {
+        db.add_entry(NewEntry {
+            user_id: 123,
+            entry_type: "simple",
+            timestamp: &format!("2026-10-{day:02} 18:30"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    assert!(dir.path().join("tracker.db-wal").exists());
+    db.close().await;
+
+    let files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(files, ["tracker.db"]);
+    let copy = dir.path().join("backup.db");
+    std::fs::copy(&path, &copy).unwrap();
+    let backup = Database::connect(copy.to_str().unwrap()).await.unwrap();
+    assert_eq!(backup.get_all_entries(123).await.unwrap().len(), 20);
+}
+
+#[tokio::test]
 async fn test_add_simple_entry() {
     let (db, _tmp) = create_test_db().await;
 

@@ -1462,6 +1462,7 @@ dependencies = [
  "chrono-tz",
  "dotenvy",
  "env_logger",
+ "futures",
  "html-escape",
  "log",
  "regex",

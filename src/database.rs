@@ -96,6 +96,12 @@ impl Database {
         Ok(db)
     }
 
+    /// Close all connections. SQLite then merges the write-ahead log into the
+    /// database file, so a backup of the stopped bot is a single file.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
     /// Construct Database from an existing pool (useful for in-memory testing).
     pub fn from_pool(pool: SqlitePool) -> Self {
         Self {
