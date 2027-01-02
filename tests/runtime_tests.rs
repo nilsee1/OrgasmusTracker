@@ -3,12 +3,15 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{ApiFailure, Harness, TgUser, UNREADABLE_ANSWER};
+use orgasmus_tracker::access::UserStatus;
+use orgasmus_tracker::bot::menu_commands;
 use orgasmus_tracker::logging::{describe_raw_update, describe_update};
 use orgasmus_tracker::runtime::{run, stop_signal};
 use serde_json::{json, Value};
@@ -208,14 +211,92 @@ async fn running_bot_registers_its_commands_and_answers() {
     bot.stop().await;
 
     let methods: Vec<String> = h.calls().into_iter().map(|c| c.method).collect();
-    // The menu for everyone and the one of the admin
-    assert_eq!(methods[..2], ["setMyCommands", "setMyCommands"]);
+    assert_eq!(methods[..2], ["setMyCommands", "deleteMyCommands"]);
     let allowed: Vec<Value> =
         serde_json::from_value(polls(&h)[0]["allowed_updates"].clone()).unwrap();
     assert!(allowed.contains(&json!("message")), "{allowed:?}");
     assert!(allowed.contains(&json!("callback_query")), "{allowed:?}");
     log.assert_contains("Bot-Befehle erfolgreich im Telegram-Menü registriert.");
     log.assert_no_secrets();
+}
+
+/// Command menus by scope, as Telegram stores them: `None` is the menu for
+/// everyone, `Some` the one of a single chat, which takes precedence.
+type Menus = BTreeMap<Option<i64>, Vec<String>>;
+
+/// Apply all menu requests of the bot to `menus`.
+fn apply_menu_requests(h: &Harness, menus: &mut Menus) {
+    for call in h.calls() {
+        let scope = call.body.get("scope").map(|scope| {
+            assert_eq!(scope["type"], "chat", "{scope}");
+            scope["chat_id"].as_i64().unwrap()
+        });
+        match call.method.as_str() {
+            "setMyCommands" => {
+                let commands = call.body["commands"].as_array().unwrap().iter();
+                let names = commands.map(|c| c["command"].as_str().unwrap().to_string());
+                menus.insert(scope, names.collect());
+            }
+            "deleteMyCommands" => {
+                menus.remove(&scope);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_sees_the_admin_command_in_the_menu() {
+    const FORMER_ADMIN: i64 = 2001;
+    const PAUSED_USER: i64 = 2002;
+    const BLOCKED_THE_BOT: i64 = 2003;
+    let log = TestLog::start();
+    let h = Harness::new(&[ADMIN_ID]).await;
+    for user_id in [FORMER_ADMIN, PAUSED_USER, BLOCKED_THE_BOT] {
+        let user = TgUser::new(user_id, "Alice", None);
+        h.send_text(&user, "/start").await;
+        h.press(&user, "Freischaltung anfragen").await;
+    }
+    let statuses = [UserStatus::Pending];
+    h.db.change_user_status(FORMER_ADMIN, &statuses, UserStatus::Approved)
+        .await
+        .unwrap();
+    h.db.change_user_status(PAUSED_USER, &statuses, UserStatus::Paused)
+        .await
+        .unwrap();
+
+    // What version 1.5.4 left behind at Telegram
+    let with_admin = || vec!["orgasmus".to_string(), "admin".to_string()];
+    let mut menus = Menus::from([
+        (None, vec!["orgasmus".to_string()]),
+        (Some(ADMIN_ID), with_admin()),
+        (Some(FORMER_ADMIN), with_admin()),
+        (Some(PAUSED_USER), with_admin()),
+    ]);
+    // One request fails, which must not stop the others or the bot
+    h.fail_next("deleteMyCommands", 1, ApiFailure::Blocked);
+    h.queue_message(&secret_user(), json!({ "text": "/hilfe" }));
+    let bot = RunningBot::start(&h);
+    wait_until("the answer", || sent(&h, "/orgasmus")).await;
+    bot.stop().await;
+    log.assert_contains("Konnte das alte Menü von Nutzer");
+    assert!(!log.text().contains("ERROR"), "{}", log.text());
+
+    // The next start removes the remaining one
+    let bot = RunningBot::start(&h);
+    wait_until("the second start", || {
+        h.calls().iter().filter(|c| c.method == "getMe").count() == 2
+    })
+    .await;
+    bot.stop().await;
+    log.assert_no_secrets();
+
+    apply_menu_requests(&h, &mut menus);
+    let expected = menu_commands().into_iter().map(|c| c.command).collect();
+    assert_eq!(menus, Menus::from([(None, expected)]));
+    assert!(!menus[&None].contains(&"admin".to_string()));
+    // Admins still find the command in the help
+    assert!(sent(&h, "/admin"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

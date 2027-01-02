@@ -39,7 +39,7 @@ pub fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
-/// Register the command menus and handle updates until `stop` completes.
+/// Register the command menu and handle updates until `stop` completes.
 /// Updates that are being handled at that moment are finished first. Returns
 /// an error if Telegram cannot be reached at the start.
 pub async fn run(
@@ -51,8 +51,8 @@ pub async fn run(
     let mut dispatcher = Dispatcher::builder(bot.clone(), schema())
         .dependencies(dptree::deps![
             InMemStorage::<State>::new(),
-            Arc::clone(&config),
-            db
+            config,
+            Arc::clone(&db)
         ])
         // The defaults of teloxide log the complete update or error
         .default_handler(|update| async move {
@@ -68,7 +68,7 @@ pub async fn run(
     let shutdown_token = dispatcher.shutdown_token();
 
     let work = async {
-        register_commands(&bot, &config).await;
+        register_commands(&bot, &db).await;
         let listener = WithoutRawUpdates(polling_default(bot).await);
         let error_handler = Arc::new(|error: RequestError| async move {
             log::error!(

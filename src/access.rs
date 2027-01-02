@@ -313,6 +313,15 @@ impl Database {
         }
     }
 
+    /// Telegram IDs of all stored users, including the admins.
+    pub async fn list_user_ids(&self) -> Result<Vec<i64>, DbError> {
+        Ok(
+            sqlx::query_scalar("SELECT user_id FROM users ORDER BY user_id;")
+                .fetch_all(self.pool())
+                .await?,
+        )
+    }
+
     /// Store the current Telegram profile of an already registered user.
     /// Unregistered users are not stored. Returns true if a row changed.
     pub async fn update_user_profile(

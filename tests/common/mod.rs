@@ -232,7 +232,9 @@ impl Respond for Recorder {
         }
 
         let (result, message_id) = match method.as_str() {
-            "answerCallbackQuery" | "setMyCommands" | "deleteMessage" => (json!(true), None),
+            "answerCallbackQuery" | "setMyCommands" | "deleteMyCommands" | "deleteMessage" => {
+                (json!(true), None)
+            }
             "getMe" => (me_json(), None),
             "getWebhookInfo" => (
                 json!({ "url": "", "has_custom_certificate": false, "pending_update_count": 0 }),

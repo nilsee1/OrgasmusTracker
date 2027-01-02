@@ -4,7 +4,7 @@ Ein privater Telegram-Bot in **Rust** zur Erfassung und Auswertung persönlicher
 
 Technische Basis: **teloxide 0.17** (Telegram-Framework mit Dialog-Zustandsmaschine), **Tokio** (asynchrone Laufzeit), **SQLx** (SQLite mit WAL-Modus und Foreign Keys), **Docker** (Multi-Stage-Build, Non-Root-Container) und eine **GitHub-Actions**-Pipeline, die Tests ausführt und das Image in der **GitHub Container Registry** (`ghcr.io`) veröffentlicht.
 
-Aktuelle Version: **1.5.4** (siehe [Versionshistorie](#-versionshistorie)).
+Aktuelle Version: **1.6.0** (siehe [Versionshistorie](#-versionshistorie)).
 
 ---
 
@@ -65,7 +65,7 @@ Aktuelle Version: **1.5.4** (siehe [Versionshistorie](#-versionshistorie)).
 
 ### Befehle
 
-Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert (außer `/start`, das Telegram selbst beim ersten Kontakt sendet).
+Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert, außer `/start` (sendet Telegram selbst beim ersten Kontakt) und `/admin`.
 
 | Befehl | Aliase | Funktion |
 | :--- | :--- | :--- |
@@ -76,7 +76,7 @@ Die Befehle werden beim Start des Bots automatisch im Telegram-Menü registriert
 | `/export` | – | Schickt alle eigenen Einträge als CSV-Datei. |
 | `/hilfe` | `/help` | Zeigt alle für dich verfügbaren Befehle zum Antippen, die Schritte des ausführlichen Eintrags und den Ansprechpartner (`SUPPORT_CONTACT` in `src/handlers.rs`). |
 | `/abbrechen` | `/cancel` | Bricht den laufenden Dialog ab („❌ Vorgang abgebrochen.“). |
-| `/admin` | – | Nur für Admins: öffnet den [Adminbereich](#adminbereich-admin). Erscheint nur im Telegram-Menü der Admins. |
+| `/admin` | – | Nur für Admins: öffnet den [Adminbereich](#adminbereich-admin). Steht bei Admins in `/hilfe`, aber nicht im Telegram-Menü. |
 
 Jeder Befehl entfernt die Buttons der vorherigen Bot-Nachricht, damit keine veralteten Buttons stehen bleiben. Außerhalb eines Dialogs reagiert der Bot nur auf Befehle.
 
@@ -525,6 +525,7 @@ Statt `latest` kann eine feste Version eingetragen werden:
 
 Für jedes Release `vX.Y.Z` gibt es die Image-Tags `X.Y.Z` und `X.Y` (siehe [CI/CD](#-cicd-mit-github-actions)). Ein Rollback ist ein Wechsel auf eine ältere Version und `docker compose up -d`:
 
+- **1.6.x → 1.5.x** ist möglich, der Aufbau der Datenbank ist gleich. Admins bekommen dann wieder ein eigenes Menü mit `/admin`.
 - **1.5.x → 1.4.x** ist möglich. Die Tabelle `users` stört 1.4 nicht, wird dort aber ignoriert: Dann haben wieder nur die IDs aus `ALLOWED_USER_IDS` Zugriff. Nach einem erneuten Update auf 1.5 gelten alle Freischaltungen wieder wie vorher.
 - **1.4.x → 1.3.0** ist möglich. Die zusätzliche Tabelle `entry_partners` stört 1.3.0 nicht. Einträge mit mehreren Personen erscheinen dort aber in Vorschlägen und Statistik als ein einziger Name („Julia, Alex“). Nach einem erneuten Update auf 1.4 werden Einträge, die zwischenzeitlich mit 1.3.0 angelegt wurden, automatisch nachgetragen.
 - **1.3.0 → 1.2.x** ist ebenfalls möglich; die Stichworte stehen weiterhin auch in `entries.keywords`.
@@ -750,7 +751,7 @@ docker run --rm -v "$PWD":/work -w /work rust:1-slim sh -c \
    && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 ```
 
-Die Testsuite umfasst **279 Tests** in acht Dateien:
+Die Testsuite umfasst **280 Tests** in acht Dateien:
 
 | Datei | Tests | Schwerpunkt |
 | :--- | ---: | :--- |
@@ -761,7 +762,7 @@ Die Testsuite umfasst **279 Tests** in acht Dateien:
 | `tests/list_tests.rs` | 24 | `/liste`: Blättern, Löschen auf jeder Seite, veraltete Listen, Doppeltipps, Rechte; vergleicht vor und nach jedem Schritt alle Datenbankzeilen, auch bei zufälliger Bedienung |
 | `tests/access_tests.rs` | 20 | Nutzerverwaltung in der Datenbank (Anfragen, Statuswechsel, Übersicht, Löschen, Übernahme bestehender Daten) und Admin-Ansichten |
 | `tests/bot_flow_tests.rs` | 30 | **End-to-End:** echter Handler-Baum gegen eine simulierte Telegram-API: Anfrage, Annehmen/Ablehnen, Adminbereich, Pausemodus, Löschen mit Bestätigungen, gefälschte Buttons, Telegram-Limits und fehlgeschlagene Bestätigungen, nicht zugestellte Nachrichten, Migration einer v1.4-Datenbank |
-| `tests/runtime_tests.rs` | 13 | Laufender Bot gegen die simulierte Telegram-API: Abrufen von Updates, Log ohne Nachrichteninhalte, geordnetes Beenden bei `SIGTERM` und `SIGINT`, Neustart |
+| `tests/runtime_tests.rs` | 14 | Laufender Bot gegen die simulierte Telegram-API: Abrufen von Updates, Befehlsmenü, Log ohne Nachrichteninhalte, geordnetes Beenden bei `SIGTERM` und `SIGINT`, Neustart |
 
 Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken; es wird keine echte Telegram-Verbindung gebraucht. Die End-to-End-Tests (`tests/common/mod.rs`) starten einen lokalen HTTP-Mock-Server (`wiremock`) als Bot-API, schicken Nachrichten und Button-Klicks als verschiedene Nutzer und prüfen, was der Bot an wen geschickt hat. Buttons werden dabei wie in Telegram nur gedrückt, wenn der Bot sie gerade anzeigt; für Angriffsszenarien gibt es zusätzlich gefälschte Callback-Daten.
 
@@ -775,7 +776,7 @@ Datenbanktests laufen gegen temporäre SQLite-Dateien bzw. In-Memory-Datenbanken
 
 ## 🔄 CI/CD mit GitHub Actions
 
-Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) läuft bei Pushes auf `main` und `rust`, bei Tags `v*` und bei Pull Requests nach `main` oder `rust`.
+Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) läuft bei Pushes auf `main`, bei Tags `v*` und bei Pull Requests nach `main`.
 
 1. **Job „Run Rust Tests“:** `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` und `cargo test --verbose`.
 2. **Job „Build & Publish Container Image“** (nur wenn die Tests grün sind): baut das Image mit dem `Dockerfile` (Build-Cache über GitHub Actions, `GIT_HASH` = Commit) und veröffentlicht es auf `ghcr.io/nilsee1/orgasmustracker`. Bei Pull Requests wird nur gebaut, nicht veröffentlicht. Das Image wird für `linux/amd64` gebaut.
@@ -784,7 +785,7 @@ Der Workflow [`.github/workflows/docker-publish.yml`](.github/workflows/docker-p
 | :--- | :--- |
 | `latest` | bei Pushes auf `main`; außerdem bei Release-Tags, weil `docker/metadata-action` für Versions-Tags standardmäßig auch `latest` setzt |
 | `X.Y.Z` und `X.Y` (z.B. `1.4.0`, `1.4`) | bei Release-Tags `vX.Y.Z` |
-| `main`, `rust` | bei Pushes auf den jeweiligen Branch |
+| `main` | bei Pushes auf `main` |
 | `<sha>` und `sha-<sha>` (z.B. `e1da133`) | bei jedem veröffentlichten Build |
 
 Die Anmeldung an der Registry nutzt das eingebaute `GITHUB_TOKEN` mit der Berechtigung `packages: write`.
@@ -800,7 +801,10 @@ Der Nutzer ist noch nicht freigeschaltet. Normale Nutzer tippen auf **📨 Freis
 Der Admin muss dem Bot einmal selbst geschrieben haben (z.B. `/start`); vorher darf ein Bot ihm keine Nachrichten schicken. Im Log steht dann „Konnte Admin … nicht über eine neue Anfrage benachrichtigen“. Offene Anfragen sind unabhängig davon unter `/admin` → **📨 Offene Anfragen** zu sehen.
 
 **`/admin` fehlt im Telegram-Menü.**
-Das Admin-Menü wird beim Start für jede Admin-ID gesetzt. Hat der Admin dem Bot noch nie geschrieben, klappt das nicht (Hinweis im Log). `/admin` funktioniert trotzdem, wenn man es eintippt; nach dem nächsten Neustart erscheint es auch im Menü.
+Gewollt: Das Menü ist für alle Nutzer gleich. Admins tippen `/admin` ein oder tippen es in `/hilfe` an.
+
+**Ein Nutzer sieht `/admin` im Telegram-Menü.**
+Die Versionen 1.5.0 bis 1.5.4 haben jedem Admin ein eigenes Menü gesetzt, und Telegram behält es, auch wenn der Nutzer kein Admin mehr ist. Ab 1.6.0 entfernt der Bot diese Menüs bei jedem Start. Zugriff auf den Adminbereich hatte der Nutzer dadurch nie.
 
 **Ein abgelehnter Nutzer soll doch Zugriff bekommen.**
 `/admin` → **👥 Nutzerliste** → Nutzer antippen → **✅ Doch freischalten**.
@@ -859,6 +863,7 @@ Das veröffentlichte Image gibt es nur für `linux/amd64`. Das Image selbst baue
 
 | Version | Datum | Änderungen |
 | :--- | :--- | :--- |
+| **1.6.0** | 02.01.2027 | **`/admin` nicht mehr im Telegram-Menü:** Das Menü ist jetzt für alle gleich. Alte Admin-Menüs, die auch normale Nutzer noch sehen konnten, werden beim Start entfernt. In `/hilfe` steht `/admin` weiterhin für Admins. |
 | **1.5.4** | 01.01.2027 | **Log ohne Nachrichteninhalte:** Nicht verarbeitete oder nicht lesbare Nachrichten standen bisher mit Text und Absender im Log, jetzt nur noch mit ihrer Art. **Nicht zugestellte Nachrichten:** Der Adminbereich zeigt an, ob der Nutzer benachrichtigt wurde oder z.B. den Bot blockiert hat. **Schnelles Stoppen:** Der Bot beendet sich bei `docker stop` und Updates geordnet, statt nach 10 Sekunden von Docker abgebrochen zu werden. |
 | **1.5.3** | 01.01.2027 | **Neue Hilfe:** `/hilfe` zeigt genau die Befehle, die der Nutzer verwenden kann, direkt zum Antippen, erklärt den ausführlichen Eintrag Schritt für Schritt und nennt Speicherort und Ansprechpartner. **`/liste` mit Seiten:** alle Einträge zum Blättern mit durchlaufenden Nummern, Löschen auf jeder Seite; pausierte Nutzer können blättern. |
 | **1.5.2** | 17.12.2026 | **Telegram-Limits:** `/liste` antwortet auch bei vielen langen Angaben (sie werden gekürzt, bisher blieb die Antwort aus). Lehnt Telegram wegen zu vieler Anfragen ab, sendet der Bot nach der Wartezeit erneut. Ein Eintrag wird nicht mehr doppelt gespeichert, wenn die Bestätigung nicht ankam oder der Button zweimal gedrückt wurde. |
